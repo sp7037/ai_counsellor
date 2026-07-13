@@ -8,7 +8,7 @@ use App\Services\Configuration\TenantCatalogueService;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
 
-new #[Layout('components.layouts.tenant')] class extends Component {
+new #[Layout('components.layouts.tenant-configuration')] class extends Component {
     public Tenant $tenant;
 
     public string $name = '';
@@ -63,9 +63,6 @@ new #[Layout('components.layouts.tenant')] class extends Component {
 }; ?>
 
 <x-slot:heading>Courses</x-slot:heading>
-<x-slot:actions>
-    <flux:button href="{{ route('tenant.configuration.index', $tenant) }}" wire:navigate variant="ghost" size="sm">Back</flux:button>
-</x-slot:actions>
 
 <div class="grid gap-6">
     @can('create', [App\Models\Course::class, $tenant])

@@ -60,6 +60,7 @@ class AiReplyCompletionGuard
     public function finalize(string $content, ?string $finishReason = null, ?string $preferredFollowUp = null): string
     {
         $content = trim(strip_tags($content));
+        $content = $this->normalizeBulletFormatting($content);
 
         if ($content === '') {
             return $this->fallbackReply($preferredFollowUp);
@@ -160,6 +161,22 @@ class AiReplyCompletionGuard
         }
 
         return rtrim($content, '.!').' '.$preferredFollowUp;
+    }
+
+    private function normalizeBulletFormatting(string $content): string
+    {
+        $lines = preg_split('/\R/u', $content) ?: [];
+        $normalized = [];
+
+        foreach ($lines as $line) {
+            if (preg_match('/^\s*[-*]\s+/u', $line)) {
+                $line = preg_replace('/^\s*[-*]\s+/u', '• ', $line) ?? $line;
+            }
+
+            $normalized[] = $line;
+        }
+
+        return trim(implode("\n", $normalized));
     }
 
     private function fallbackReply(?string $preferredFollowUp): string

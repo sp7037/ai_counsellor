@@ -2,6 +2,7 @@
 
 namespace App\Services\Leads;
 
+use App\Enums\Conversations\MessageRole;
 use App\Enums\Leads\LeadSource;
 use App\Models\Conversation;
 use App\Models\Lead;
@@ -20,11 +21,24 @@ class ChatLeadExtractionService
     {
         $extracted = $this->extractFromMessage($message);
 
+        $conversation->loadMissing('lead');
+
         if ($extracted === []) {
+            if ($conversation->lead === null && $this->shouldEnsureLeadForEngagement($conversation, $message)) {
+                return $this->creation->create(
+                    $tenant,
+                    LeadSource::WidgetConversation,
+                    [
+                        'conversation_id' => $conversation->id,
+                        'programme_interest' => $this->detectProgrammeInterest($conversation, $message),
+                        'enquiry_summary' => $this->buildEngagementSummary($conversation, $message),
+                    ],
+                    sourceReference: 'chat:'.$conversation->uuid,
+                );
+            }
+
             return $conversation->lead;
         }
-
-        $conversation->loadMissing('lead');
 
         $matched = $this->identity->resolve(
             $tenant,
@@ -79,6 +93,35 @@ class ChatLeadExtractionService
         );
     }
 
+    public function ensureWidgetLead(Tenant $tenant, Conversation $conversation): ?Lead
+    {
+        $conversation->loadMissing('lead');
+
+        if ($conversation->lead !== null) {
+            return $conversation->lead;
+        }
+
+        $latestMessage = (string) ($conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->latest('id')
+            ->value('body') ?? '');
+
+        try {
+            return $this->creation->create(
+                $tenant,
+                LeadSource::WidgetConversation,
+                [
+                    'conversation_id' => $conversation->id,
+                    'programme_interest' => $this->detectProgrammeInterest($conversation, $latestMessage),
+                    'enquiry_summary' => $this->buildEngagementSummary($conversation, $latestMessage),
+                ],
+                sourceReference: 'chat:'.$conversation->uuid,
+            );
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -111,6 +154,11 @@ class ChatLeadExtractionService
         if (preg_match('/\b(mbbs|bds|md|ms)\b/i', $message, $matches)) {
             $extracted['programme_interest'] = strtoupper($matches[1]);
             $extracted['service_interest'] = 'MBBS Abroad';
+        }
+
+        if (preg_match('/\bcms[\s-]*ed\b/i', $message)) {
+            $extracted['programme_interest'] = 'CMS ED';
+            $extracted['service_interest'] = 'CMS ED Course';
         }
 
         $countries = [
@@ -251,7 +299,81 @@ class ChatLeadExtractionService
 
         return str_contains($haystack, 'mbbs')
             || str_contains($haystack, 'medical abroad')
-            || str_contains($haystack, 'study medicine');
+            || str_contains($haystack, 'study medicine')
+            || str_contains($haystack, 'cms ed')
+            || str_contains($haystack, 'cms-ed')
+            || (str_contains($haystack, 'cms') && preg_match('/\bed\b/', $haystack));
+    }
+
+    private function shouldEnsureLeadForEngagement(Conversation $conversation, string $message): bool
+    {
+        $threshold = (int) config('widget.contact_capture.name_mobile_after_visitor_messages', 1);
+        $visitorMessages = $conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->count();
+
+        if ($visitorMessages < $threshold) {
+            return false;
+        }
+
+        return $this->conversationHasProgrammeEnquiry($conversation, $message);
+    }
+
+    private function conversationHasProgrammeEnquiry(Conversation $conversation, string $latestMessage): bool
+    {
+        $text = strtolower($conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->orderByDesc('id')
+            ->limit(8)
+            ->pluck('body')
+            ->prepend($latestMessage)
+            ->filter(fn ($body) => is_string($body) && trim($body) !== '')
+            ->implode(' '));
+
+        if ($this->hasCounsellingIntent(['programme_interest' => 'CMS ED'], $text)) {
+            return true;
+        }
+
+        return preg_match('/\b(admission|eligibility|brochure|broucher|fee|course|apply|registration)\b/', $text) === 1;
+    }
+
+    private function detectProgrammeInterest(Conversation $conversation, string $latestMessage): ?string
+    {
+        $text = strtolower($conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->orderByDesc('id')
+            ->limit(8)
+            ->pluck('body')
+            ->prepend($latestMessage)
+            ->filter(fn ($body) => is_string($body) && trim($body) !== '')
+            ->implode(' '));
+
+        if (preg_match('/\bcms[\s-]*ed\b/i', $text)) {
+            return 'CMS ED';
+        }
+
+        if (preg_match('/\bmbbs\b/i', $text)) {
+            return 'MBBS';
+        }
+
+        return null;
+    }
+
+    private function buildEngagementSummary(Conversation $conversation, string $message): string
+    {
+        $recent = $conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->orderByDesc('id')
+            ->limit(3)
+            ->pluck('body')
+            ->reverse()
+            ->filter(fn ($body) => is_string($body) && trim($body) !== '')
+            ->values()
+            ->all();
+
+        $recent[] = trim($message);
+
+        return mb_substr(implode(' | ', array_unique($recent)), 0, 500);
     }
 
     /**

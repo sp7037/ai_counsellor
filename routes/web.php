@@ -86,6 +86,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     Volt::route('courses', 'tenant.configuration.courses')->name('courses');
                     Volt::route('institutions', 'tenant.configuration.institutions')->name('institutions');
                     Volt::route('locations', 'tenant.configuration.locations')->name('locations');
+                    Volt::route('sites', 'tenant.configuration.sites.index')->name('sites.index');
+                    Volt::route('sites/{site}', 'tenant.configuration.sites.show')->name('sites.show');
                 });
 
                 Route::prefix('knowledge')->name('knowledge.')->group(function () {

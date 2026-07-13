@@ -13,6 +13,9 @@ class AiPromptBuilder
     public function __construct(
         private readonly ConversationContextBuilder $contextBuilder,
         private readonly CounsellingFlowHelper $counsellingFlow,
+        private readonly WidgetContactCaptureHelper $contactCapture,
+        private readonly WidgetInquiryRecommendationHelper $inquiryRecommendation,
+        private readonly WidgetKnowledgeFallbackHelper $knowledgeFallback,
     ) {}
 
     /**
@@ -44,7 +47,29 @@ class AiPromptBuilder
             $messages[] = new AiMessage('system', $counsellingBlock);
         }
 
-        $messages[] = new AiMessage('system', $this->knowledgeBlock($knowledge));
+        if (! ($counselling['active'] ?? false)) {
+            $contactCapture = $this->contactCapture->assess($conversation, $context);
+            $contactBlock = $this->contactCapture->toPromptBlock($contactCapture);
+
+            if ($contactBlock !== '') {
+                $messages[] = new AiMessage('system', $contactBlock);
+            }
+
+            if (! ($contactCapture['active'] ?? false)) {
+                $inquiryRecommendation = $this->inquiryRecommendation->assess($conversation, $context);
+                $inquiryBlock = $this->inquiryRecommendation->toPromptBlock($inquiryRecommendation);
+
+                if ($inquiryBlock !== '') {
+                    $messages[] = new AiMessage('system', $inquiryBlock);
+                }
+            }
+        }
+
+        $messages[] = new AiMessage('system', $this->knowledgeBlock($knowledge, $visitorMessage));
+
+        if ($this->isAffirmationFollowUp($visitorMessage)) {
+            $messages[] = new AiMessage('system', $this->affirmationFollowUpPolicy());
+        }
 
         $history = $conversation->messages()
             ->orderByDesc('id')
@@ -96,10 +121,20 @@ class AiPromptBuilder
             'Never end with an incomplete sentence, dangling comma, or unfinished list.',
             'Avoid long country lists unless the visitor explicitly asks for countries.',
             'Do not repeat information already collected. Do not push human counsellor contact unless the visitor asks or the issue is high-risk.',
-            'Use plain text only — no markdown headings, bold, or raw markdown syntax.',
-            'Exact fees, eligibility rules, university names, admission deadlines, and guarantees must come only from published knowledge references.',
-            'If published knowledge does not contain specific details, say verified details are needed and give cautious general guidance.',
-            'If information is missing or uncertain, say so briefly.',
+            'Do not repeat the same fee amounts, eligibility facts, or document lists in both the opening sentence and bullet lines — state each fact once.',
+            'Only ask a follow-up "Would you like..." question when published knowledge references above contain the answer to that offer.',
+            'Use plain text only. Format replies as: one short opening sentence answering the question directly, then up to '.$maxBullets.' lines each starting with • (bullet character), then one follow-up question on its own final line separated by a line break.',
+            'Put fees, amounts, and key facts in the opening sentence or bullet lines so they stand out clearly.',
+            'Do not use markdown headings, bold, asterisks, or hyphen-only bullet lists.',
+            'Exact fees, eligibility rules, university names, admission deadlines, durations, and guarantees must come only from published knowledge references.',
+            'Never speculate with words like typically, usually, may differ, or unverified unless the visitor explicitly asked for general guidance.',
+            'Use UGC partner university names and fees only when they appear in the published knowledge references below.',
+            'If published knowledge answers the question, give that answer directly. Do not add unrelated comparisons or caveats from other topics.',
+            'When the visitor names a partner university listed in the knowledge, answer with the published fee and affiliation — do not say information is unavailable.',
+            'Always search the published knowledge references first. Only use the contact fallback when references do not answer the question.',
+            'If published knowledge does not contain specific details, use the professional contact fallback from the knowledge block — do not invent examples.',
+            'If information is missing or uncertain after checking references, use the contact fallback — do not leave the visitor without next steps.',
+            'If a knowledge reference excerpt contains http:// or https:// URLs, include those exact URLs in your reply.',
             'Return plain text only. Do not output HTML, scripts, or executable markup.',
         ]);
     }
@@ -139,24 +174,18 @@ class AiPromptBuilder
     /**
      * @param  array<int, array<string, mixed>>  $knowledge
      */
-    private function knowledgeBlock(array $knowledge): string
+    private function knowledgeBlock(array $knowledge, string $visitorMessage): string
     {
+        $lines = [$this->knowledgeFallback->toPromptBlock($knowledge, $visitorMessage)];
+
         if ($knowledge === []) {
-            return implode("\n", [
-                'No published knowledge matched this query.',
-                'Give cautious general guidance only. Say specific institution, fee, or deadline details need updated verified information.',
-                'Do not invent fees, eligibility rules, institution names, university names, or admission guarantees.',
-                'Ask one useful clarifying question if it helps — but do not default to NEET or budget unless relevant.',
-            ]);
+            return implode("\n", array_filter($lines));
         }
 
         $limit = (int) config('ai.max_knowledge_items', 5);
         $excerpt = (int) config('ai.knowledge_excerpt_chars', 280);
 
-        $lines = [
-            'Use only the published knowledge below for exact fees, eligibility, university names, deadlines, and guarantees.',
-            'Knowledge references (internal source labels for reasoning only — do not show these labels to the visitor):',
-        ];
+        $lines[] = 'Published knowledge references (internal source labels for reasoning only — do not show these labels to the visitor):';
 
         foreach (array_slice($knowledge, 0, $limit) as $item) {
             $label = (string) ($item['source_label'] ?? 'Knowledge');
@@ -164,5 +193,29 @@ class AiPromptBuilder
         }
 
         return implode("\n", $lines);
+    }
+
+    private function isAffirmationFollowUp(string $message): bool
+    {
+        return (bool) preg_match(
+            '/^\s*(yes|yeah|yep|yup|ok|okay|sure|please|go\s+ahead|tell\s+me|continue)\s*[.!]?\s*$/i',
+            trim($message),
+        );
+    }
+
+    private function affirmationFollowUpPolicy(): string
+    {
+        return implode("\n", [
+            'The visitor replied yes to your previous offer or follow-up question.',
+            'Answer the specific topic(s) you offered in your last assistant message — if you offered two options joined by "or", answer both when published knowledge covers them.',
+            'Use published knowledge references first. If a reference contains the answer, state it clearly in the opening sentence or bullet list.',
+            'When you offered eligibility and fee together, put eligibility in the opening sentence and fee amounts in one bullet — do not repeat the same INR amounts twice.',
+            'When documents are asked, list each required document on its own • bullet line from the knowledge reference.',
+            'When payment is asked, state the payment method and amount from the knowledge reference (e.g. online at students.php, Razorpay).',
+            'Do not say published knowledge lacks the answer when a matching reference is present above.',
+            'If one offered topic is in the references but another is not, answer the topic that is covered — do not refuse the whole reply.',
+            'When you offered to share a syllabus, brochure, PDF, or link and the visitor says yes, provide that exact link from the references immediately.',
+            'Do not guess, generalise, or add unverified typical industry advice.',
+        ]);
     }
 }

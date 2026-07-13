@@ -43,8 +43,22 @@ class LeadMetadataUpdateService
             $updates['country'] = trim((string) $extracted['country']);
         }
 
-        if (! empty($extracted['location']) && blank($lead->location)) {
-            $updates['location'] = trim((string) $extracted['location']);
+        if (! empty($extracted['location'])) {
+            $location = trim((string) $extracted['location']);
+
+            if ($location !== ''
+                && $location !== 'Nearby area'
+                && (blank($lead->location) || ! empty($options['overwrite_location']))) {
+                $updates['location'] = $location;
+            }
+        }
+
+        if (! empty($extracted['state'])) {
+            $state = trim((string) $extracted['state']);
+
+            if ($state !== '' && (blank($lead->state) || ! empty($options['overwrite_location']))) {
+                $updates['state'] = $state;
+            }
         }
 
         if (! empty($extracted['programme_interest']) && blank($lead->programme_interest)) {
@@ -62,8 +76,32 @@ class LeadMetadataUpdateService
                 continue;
             }
 
-            if ($key === 'country_preference' || ! array_key_exists($key, $metadata) || blank($metadata[$key])) {
+            $locationKeys = [
+                'city_state',
+                'location_source',
+                'location_consented',
+                'geo_latitude',
+                'geo_longitude',
+            ];
+
+            $shouldSet = $key === 'country_preference'
+                || (! empty($options['overwrite_location']) && in_array($key, $locationKeys, true))
+                || ! array_key_exists($key, $metadata)
+                || blank($metadata[$key]);
+
+            if ($shouldSet) {
                 $metadata[$key] = $value;
+            }
+        }
+
+        if (! empty($options['append_contact_asked_field'])) {
+            $asked = is_array($metadata['contact_asked_fields'] ?? null)
+                ? $metadata['contact_asked_fields']
+                : [];
+
+            if (! in_array($options['append_contact_asked_field'], $asked, true)) {
+                $asked[] = $options['append_contact_asked_field'];
+                $metadata['contact_asked_fields'] = $asked;
             }
         }
 

@@ -115,6 +115,8 @@ class LeadIdentityResolver
             return;
         }
 
+        $previousLead = $conversation->lead;
+
         Conversation::withoutGlobalScopes()
             ->where('tenant_id', $conversation->tenant_id)
             ->where('id', $conversation->id)
@@ -123,5 +125,44 @@ class LeadIdentityResolver
         if (blank($lead->conversation_id)) {
             $lead->update(['conversation_id' => $conversation->id]);
         }
+
+        if ($previousLead !== null && $previousLead->id !== $lead->id) {
+            $this->transferMissingContactDetails($lead, $previousLead);
+        }
+    }
+
+    private function transferMissingContactDetails(Lead $target, Lead $source): void
+    {
+        $updates = [];
+        $metadata = is_array($target->metadata) ? $target->metadata : [];
+        $sourceMetadata = is_array($source->metadata) ? $source->metadata : [];
+
+        if (blank($target->location)
+            && filled($source->location)
+            && $source->location !== 'Nearby area') {
+            $updates['location'] = $source->location;
+        }
+
+        if (blank($target->state) && filled($source->state)) {
+            $updates['state'] = $source->state;
+        }
+
+        if (blank($metadata['city_state'] ?? null) && filled($sourceMetadata['city_state'] ?? null)) {
+            $metadata['city_state'] = $sourceMetadata['city_state'];
+        }
+
+        foreach (['location_source', 'location_consented', 'geo_latitude', 'geo_longitude'] as $key) {
+            if (blank($metadata[$key] ?? null) && filled($sourceMetadata[$key] ?? null)) {
+                $metadata[$key] = $sourceMetadata[$key];
+            }
+        }
+
+        if ($updates === [] && $metadata === ($target->metadata ?? [])) {
+            return;
+        }
+
+        $target->fill($updates);
+        $target->metadata = $metadata;
+        $target->save();
     }
 }

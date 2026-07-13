@@ -23,7 +23,9 @@ class ConversationContextBuilder
             'mobile' => $lead?->mobile,
             'email' => $lead?->email,
             'location' => $lead?->location ?? ($metadata['city_state'] ?? null),
-            'city_state' => $metadata['city_state'] ?? $this->formatCityState($lead?->location, $lead?->state),
+            'city_state' => $metadata['city_state']
+                ?? $this->formatCityState($lead?->location, $lead?->state)
+                ?? (isset($metadata['geo_latitude'], $metadata['geo_longitude']) ? 'Shared via browser location' : null),
             'lead_reference' => $lead?->public_reference,
             'lead_stage' => $lead?->stage?->label(),
             'service_interest' => $lead?->service_interest,

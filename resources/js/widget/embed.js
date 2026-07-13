@@ -39,10 +39,16 @@
         activeCounsellorName: null,
         handoffRequestInFlight: false,
         teaserDismissed: false,
+        unreadReplyCount: 0,
+        originalDocumentTitle: document.title,
+        titleFlashTimer: null,
+        replyToastTimer: null,
+        audioContext: null,
         teaserTimer: null,
         cardTimer: null,
         cardReshowTimer: null,
         cardVisible: false,
+        cardCollapsed: false,
         visitorHasSentMessage: false,
         launcherConfigured: false,
     };
@@ -127,10 +133,11 @@
     }
 
     function baseStyles(primary, position) {
+        const launcherPrimary = primary || '#2563EB';
         const horizontal = position === 'bottom_left' ? 'left: 20px; right: auto;' : 'right: 20px; left: auto;';
         const teaserHorizontal = position === 'bottom_left' ? 'left: 68px; right: auto;' : 'right: 68px; left: auto;';
         return `
-        #ac-widget-root { position: fixed; bottom: 20px; ${horizontal} z-index: 2147483000; font-family: system-ui, -apple-system, sans-serif; }
+        #ac-widget-root { position: fixed; bottom: 20px; ${horizontal} z-index: 2147483000; font-family: system-ui, -apple-system, sans-serif; --launcher-primary: ${launcherPrimary}; --launcher-primary-deep: #1E3A8A; --launcher-gold: #D4AF37; --launcher-gold-soft: #F5C542; --launcher-maroon: #991B1B; --launcher-card-bg: linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 55%, #EFF6FF 100%); }
         #ac-widget-toggle { width: 56px; height: 56px; border-radius: 999px; border: none; background: ${primary}; color: #fff; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,.2); font-size: 15px; font-weight: 700; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
         #ac-widget-toggle-badge { display: flex; width: 42px; height: 42px; border-radius: 999px; background: #ffffff; box-shadow: 0 2px 6px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.85); box-sizing: border-box; padding: 6px; align-items: center; justify-content: center; }
         #ac-widget-toggle-badge.ac-loading { animation: ac-badge-pulse 1.4s ease-in-out infinite; }
@@ -156,10 +163,44 @@
         #ac-widget-messages::-webkit-scrollbar-track { background: transparent; }
         #ac-widget-messages::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 999px; }
         #ac-widget-messages::-webkit-scrollbar-thumb:hover { background: #6b7280; }
-        .ac-msg { max-width: 88%; padding: 9px 11px; border-radius: 12px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
-        .ac-msg.visitor { align-self: flex-end; background: ${primary}; color: #fff; border-bottom-right-radius: 4px; }
-        .ac-msg.system, .ac-msg.assistant { align-self: flex-start; background: #374151; color: #f3f4f6; border-bottom-left-radius: 4px; }
-        .ac-msg.counsellor { align-self: flex-start; background: #065f46; color: #ecfdf5; border-bottom-left-radius: 4px; }
+        .ac-msg { max-width: 88%; padding: 9px 11px; border-radius: 12px; font-size: 13px; line-height: 1.45; word-break: break-word; }
+        .ac-msg.visitor { white-space: pre-wrap; }
+        .ac-msg.system, .ac-msg.assistant, .ac-msg.counsellor { white-space: normal; }
+        .ac-msg.system, .ac-msg.assistant { align-self: flex-start; background: linear-gradient(145deg, #2d3748 0%, #3f4a5c 100%); color: #f3f4f6; border: 1px solid rgba(148, 163, 184, 0.18); border-bottom-left-radius: 4px; padding: 12px 14px; box-shadow: 0 2px 10px rgba(0,0,0,.14); }
+        .ac-msg.counsellor { align-self: flex-start; background: linear-gradient(145deg, #064e3b 0%, #065f46 100%); color: #ecfdf5; border: 1px solid rgba(52, 211, 153, 0.22); border-bottom-left-radius: 4px; padding: 12px 14px; box-shadow: 0 2px 10px rgba(0,0,0,.14); }
+        .ac-msg-rich { display: flex; flex-direction: column; gap: 8px; }
+        .ac-msg-lead { margin: 0; font-size: 13px; line-height: 1.55; color: inherit; }
+        .ac-msg-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+        .ac-msg-list li { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 7px 9px; border-radius: 8px; background: rgba(15, 23, 42, 0.28); border-left: 3px solid ${primary}; font-size: 12.5px; line-height: 1.5; color: #e5e7eb; }
+        .ac-msg.counsellor .ac-msg-list li { background: rgba(6, 78, 59, 0.35); border-left-color: #34d399; color: #d1fae5; }
+        .ac-msg-list li::before { content: "✓"; flex-shrink: 0; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: rgba(147, 197, 253, 0.18); color: #93c5fd; font-size: 10px; font-weight: 700; margin-top: 1px; }
+        .ac-msg.counsellor .ac-msg-list li::before { background: rgba(52, 211, 153, 0.2); color: #6ee7b7; }
+        .ac-msg-followup { margin: 2px 0 0; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.22); font-size: 12.5px; line-height: 1.5; color: #cbd5e1; }
+        .ac-msg.counsellor .ac-msg-followup { color: #a7f3d0; border-top-color: rgba(52, 211, 153, 0.25); }
+        .ac-msg-highlight { color: #fde68a; font-weight: 600; background: rgba(245, 158, 11, 0.16); padding: 1px 5px; border-radius: 4px; white-space: nowrap; }
+        .ac-msg-content a { text-decoration: none !important; color: inherit; }
+        .ac-msg a.ac-msg-link { display: inline-flex; align-items: center; gap: 5px; margin: 3px 6px 3px 0; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.25; text-decoration: none; word-break: normal; vertical-align: middle; transition: transform .15s ease, box-shadow .15s ease, background .15s ease, border-color .15s ease; box-shadow: 0 1px 4px rgba(0,0,0,.14); cursor: pointer; max-width: 100%; }
+        .ac-msg a.ac-msg-link:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(0,0,0,.2); }
+        .ac-msg-link-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px; font-size: 10px; font-weight: 700; flex-shrink: 0; background: rgba(255,255,255,.14); }
+        .ac-msg-link-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+        .ac-msg a.ac-msg-link-form { background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(5, 150, 105, 0.32) 100%); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.42); }
+        .ac-msg a.ac-msg-link-form:hover { background: linear-gradient(135deg, rgba(16, 185, 129, 0.34) 0%, rgba(5, 150, 105, 0.42) 100%); color: #d1fae5; border-color: rgba(110, 231, 183, 0.55); }
+        .ac-msg a.ac-msg-link-download { background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(217, 119, 6, 0.3) 100%); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.45); }
+        .ac-msg a.ac-msg-link-download:hover { background: linear-gradient(135deg, rgba(245, 158, 11, 0.32) 0%, rgba(217, 119, 6, 0.4) 100%); color: #fef3c7; border-color: rgba(252, 211, 77, 0.58); }
+        .ac-msg a.ac-msg-link-external { background: linear-gradient(135deg, rgba(37, 99, 235, 0.22) 0%, rgba(29, 78, 216, 0.3) 100%); color: #bfdbfe; border: 1px solid rgba(147, 197, 253, 0.4); }
+        .ac-msg a.ac-msg-link-external:hover { background: linear-gradient(135deg, rgba(37, 99, 235, 0.32) 0%, rgba(29, 78, 216, 0.4) 100%); color: #dbeafe; border-color: rgba(191, 219, 254, 0.55); }
+        .ac-msg a.ac-msg-tel { display: inline-flex; align-items: center; gap: 4px; margin: 2px 4px 2px 0; padding: 4px 9px; border-radius: 999px; color: #86efac; text-decoration: none; font-weight: 600; font-size: 12px; background: rgba(34, 197, 94, 0.16); border: 1px solid rgba(134, 239, 172, 0.35); }
+        .ac-msg a.ac-msg-tel:hover { color: #bbf7d0; background: rgba(34, 197, 94, 0.26); border-color: rgba(134, 239, 172, 0.5); }
+        .ac-msg.visitor a.ac-msg-link { color: #fff; border-color: rgba(255,255,255,.35); }
+        .ac-msg.visitor a.ac-msg-link-form { background: rgba(255,255,255,.18); }
+        .ac-msg.visitor a.ac-msg-link-form:hover { background: rgba(255,255,255,.28); color: #fff; }
+        .ac-msg.visitor a.ac-msg-link-download { background: rgba(255,255,255,.16); }
+        .ac-msg.visitor a.ac-msg-link-download:hover { background: rgba(255,255,255,.26); color: #fff; }
+        .ac-msg.visitor a.ac-msg-link-external { background: rgba(255,255,255,.14); }
+        .ac-msg.visitor a.ac-msg-link-external:hover { background: rgba(255,255,255,.24); color: #fff; }
+        .ac-msg.visitor a.ac-msg-tel { color: #fff; background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.32); }
+        .ac-msg.visitor a.ac-msg-tel:hover { background: rgba(255,255,255,.22); color: #fff; }
+        .ac-msg.visitor { align-self: flex-end; background: ${primary}; color: #fff; border-bottom-right-radius: 4px; box-shadow: 0 2px 10px rgba(0,0,0,.12); }
         .ac-msg.archived { opacity: 0.72; }
         .ac-msg.session-divider { align-self: center; max-width: 100%; background: transparent; color: #9ca3af; font-size: 11px; padding: 4px 0; text-align: center; }
         .ac-typing { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; border-radius: 12px; background: #374151; color: #d1d5db; font-size: 12px; }
@@ -189,6 +230,18 @@
         #ac-widget-send, #ac-offline-submit { border: none; border-radius: 10px; background: ${primary}; color: #fff; padding: 9px 12px; cursor: pointer; font-size: 13px; font-weight: 500; }
         #ac-widget-send:disabled { opacity: .55; cursor: not-allowed; }
         #ac-widget-error { color: #fca5a5; font-size: 12px; padding: 0 12px 6px; min-height: 0; }
+        #ac-widget-error.ac-status-success { color: #86efac; }
+        #ac-widget-location-chip:disabled { opacity: 0.6; cursor: wait; }
+        #ac-widget-reply-toast { display: none; position: absolute; bottom: 68px; right: 0; width: min(300px, calc(100vw - 32px)); padding: 12px 12px 10px; border-radius: 14px; background: linear-gradient(145deg, #1e293b 0%, #111827 100%); border: 1px solid rgba(147, 197, 253, 0.35); box-shadow: 0 14px 36px rgba(0,0,0,.35); color: #f8fafc; z-index: 2147483001; animation: ac-toast-in .28s ease-out; }
+        #ac-widget-root.ac-position-left #ac-widget-reply-toast { right: auto; left: 0; }
+        #ac-widget-reply-toast.visible { display: block; }
+        #ac-widget-reply-toast-title { font-size: 12px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; color: #93c5fd; margin: 0 24px 6px 0; }
+        #ac-widget-reply-toast-body { margin: 0 0 10px; font-size: 13px; line-height: 1.45; color: #e2e8f0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+        #ac-widget-reply-toast-open { border: none; border-radius: 8px; background: ${primary}; color: #fff; padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer; width: 100%; }
+        #ac-widget-reply-toast-close { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border: none; border-radius: 999px; background: rgba(148, 163, 184, 0.16); color: #cbd5e1; cursor: pointer; font-size: 16px; line-height: 1; }
+        #ac-widget-toggle-badge.ac-unread::after { content: ""; position: absolute; top: -1px; right: -1px; width: 10px; height: 10px; border-radius: 999px; background: #f87171; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
+        #ac-widget-toggle-badge { position: relative; }
+        @keyframes ac-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
         /* Status row only when human disclosure or an active handoff CTA needs it. */
         #ac-widget-statusbar { display: none; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 2px; }
         #ac-widget-statusbar.visible { display: flex; }
@@ -199,37 +252,70 @@
         #ac-widget-powered-by.visible { display: block; }
         #ac-widget-powered-by .ac-powered-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0; background: transparent; }
         #ac-widget-powered-by img { width: 11px; height: 11px; object-fit: contain; border-radius: 3px; opacity: .8; }
-        #ac-widget-card { display: none; position: absolute; bottom: 0; right: 0; width: min(380px, calc(100vw - 32px)); border-radius: 18px; background: #ffffff; color: #0f172a; box-shadow: 0 16px 40px rgba(15, 23, 42, .18); overflow: hidden; border: 1px solid rgba(148, 163, 184, .25); padding-bottom: env(safe-area-inset-bottom, 0px); }
+        #ac-widget-card { display: none; position: absolute; bottom: 0; right: 0; width: min(480px, calc(100vw - 32px)); max-width: 520px; padding: 2px; border-radius: 20px; background: linear-gradient(120deg, var(--launcher-primary-deep) 0%, var(--launcher-primary) 22%, var(--launcher-gold-soft) 46%, var(--launcher-primary) 68%, var(--launcher-maroon) 84%, var(--launcher-primary-deep) 100%); background-size: 320% 320%; animation: ac-card-border-flow 8s ease-in-out infinite; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18); overflow: hidden; padding-bottom: calc(2px + env(safe-area-inset-bottom, 0px)); isolation: isolate; box-sizing: border-box; }
         #ac-widget-card.visible { display: block; }
         #ac-widget-card.ac-position-left { right: auto; left: 0; }
-        #ac-widget-card-close { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border: none; border-radius: 999px; background: rgba(15, 23, 42, .06); color: #475569; cursor: pointer; font-size: 18px; line-height: 1; z-index: 2; }
-        #ac-widget-card-close:hover { background: rgba(15, 23, 42, .12); color: #0f172a; }
-        #ac-widget-card-body { display: grid; grid-template-columns: 124px 1fr; gap: 14px; padding: 16px 16px 16px 14px; align-items: center; }
-        #ac-widget-card-image-wrap { width: 124px; height: 124px; border-radius: 16px; overflow: hidden; background: linear-gradient(160deg, #eff6ff, #dbeafe); flex-shrink: 0; }
-        #ac-widget-card-image { width: 100%; height: 100%; object-fit: cover; object-position: center top; display: block; }
-        #ac-widget-card-image-fallback { width: 100%; height: 100%; display: none; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; color: ${primary}; background: #eff6ff; }
-        #ac-widget-card-copy { min-width: 0; display: grid; gap: 6px; padding-right: 18px; }
-        #ac-widget-card-title { font-size: 14px; font-weight: 700; line-height: 1.25; color: #0f172a; }
-        #ac-widget-card-subtitle { font-size: 12px; line-height: 1.4; color: #475569; }
-        #ac-widget-card-trust { font-size: 11px; line-height: 1.3; color: #64748b; }
-        #ac-widget-card-trust:empty { display: none; }
-        #ac-widget-card-cta { border: none; border-radius: 10px; background: ${primary}; color: #fff; padding: 9px 12px; font-size: 12px; font-weight: 600; cursor: pointer; width: fit-content; max-width: 100%; margin-top: 2px; }
-        #ac-widget-card-cta:hover { filter: brightness(1.05); }
-        #ac-widget-card.ac-animate-slide-up.visible { animation: ac-card-slide-up .45s ease-out; }
-        #ac-widget-card-cta.ac-animate-pulse { animation: ac-card-cta-pulse 2.4s ease-in-out infinite; }
-        #ac-widget-card.ac-animate-bounce-once.visible { animation: ac-card-bounce-once .7s ease-out; }
+        #ac-widget-card-inner { position: relative; border-radius: 18px; background: var(--launcher-card-bg); overflow: hidden; }
+        #ac-widget-card-inner::before { content: ""; position: absolute; top: -28px; left: -28px; width: 120px; height: 120px; border-radius: 999px; background: radial-gradient(circle, rgba(37, 99, 235, 0.14) 0%, rgba(37, 99, 235, 0) 72%); pointer-events: none; z-index: 0; }
+        #ac-widget-card-inner::after { content: ""; position: absolute; right: -24px; bottom: -24px; width: 110px; height: 110px; border-radius: 999px; background: radial-gradient(circle, rgba(153, 27, 27, 0.1) 0%, rgba(212, 175, 55, 0.06) 42%, rgba(255, 255, 255, 0) 72%); pointer-events: none; z-index: 0; }
+        #ac-widget-card-close { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 999px; background: rgba(255, 255, 255, 0.88); color: #64748b; cursor: pointer; font-size: 18px; line-height: 1; z-index: 3; display: inline-flex; align-items: center; justify-content: center; transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
+        #ac-widget-card-close:hover { background: #ffffff; color: #0f172a; border-color: rgba(37, 99, 235, 0.22); }
+        #ac-widget-card-body { position: relative; z-index: 1; display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 18px; padding: 20px 22px 20px 20px; align-items: start; box-sizing: border-box; }
+        #ac-widget-card-left { display: flex; flex-direction: column; align-items: stretch; gap: 10px; align-self: start; width: 150px; max-width: 100%; margin-top: -1px; }
+        #ac-widget-card-image-wrap { width: 150px; height: 145px; max-width: 100%; border-radius: 16px; overflow: hidden; background: linear-gradient(160deg, #ffffff 0%, #eff6ff 100%); flex-shrink: 0; border: 1px solid rgba(37, 99, 235, 0.18); box-shadow: 0 10px 24px rgba(30, 58, 138, 0.13); padding: 3px; box-sizing: border-box; }
+        #ac-widget-card-image { width: 100%; height: 100%; object-fit: cover; object-position: center top; display: block; border-radius: 13px; }
+        #ac-widget-card-image-fallback { width: 100%; height: 100%; display: none; align-items: center; justify-content: center; font-size: 30px; font-weight: 700; color: var(--launcher-primary); background: linear-gradient(160deg, #eff6ff, #dbeafe); border-radius: 13px; }
+        #ac-widget-card-copy { min-width: 0; display: grid; gap: 7px; padding: 0 26px 0 0; align-content: start; }
+        #ac-widget-card-title { font-size: 15px; font-weight: 800; line-height: 1.3; color: #0f172a; letter-spacing: -0.01em; }
+        #ac-widget-card-subtitle { font-size: 12px; line-height: 1.55; color: #475569; }
+        #ac-widget-card-trust { display: none; align-items: center; gap: 6px; font-size: 11px; line-height: 1.35; color: #64748b; font-weight: 500; }
+        #ac-widget-card-trust:not(:empty) { display: inline-flex; }
+        #ac-widget-card-trust::before { content: "✓"; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px; background: rgba(37, 99, 235, 0.1); color: var(--launcher-primary); font-size: 10px; font-weight: 700; flex-shrink: 0; }
+        #ac-widget-card-cta { position: relative; border: none; border-radius: 11px; background: linear-gradient(135deg, var(--launcher-primary) 0%, var(--launcher-primary-deep) 100%); color: #fff; padding: 10px 10px; font-size: 11px; font-weight: 700; cursor: pointer; width: 100%; max-width: 150px; margin-top: 0; box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28); transition: box-shadow 0.2s ease, filter 0.2s ease; letter-spacing: 0.01em; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #ac-widget-card-cta::after { content: ""; position: absolute; top: 0; left: -120%; width: 60%; height: 100%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent); animation: ac-cta-shine 5s ease-in-out infinite; pointer-events: none; }
+        #ac-widget-card-cta:hover { box-shadow: 0 10px 24px rgba(37, 99, 235, 0.34); filter: brightness(1.03); }
+        #ac-widget-card.ac-animate-slide-up.visible { animation: ac-card-slide-up 0.45s ease-out; }
+        #ac-widget-card-cta.ac-animate-pulse { animation: ac-card-cta-pulse 2.8s ease-in-out infinite; }
+        #ac-widget-card.ac-animate-bounce-once.visible { animation: ac-card-bounce-once 0.7s ease-out; }
+        @keyframes ac-card-border-flow { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
         @keyframes ac-card-slide-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
-        @keyframes ac-card-cta-pulse { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 ${primary}33; } 50% { transform: scale(1.02); box-shadow: 0 0 0 6px ${primary}00; } }
+        @keyframes ac-card-cta-pulse { 0%, 100% { transform: scale(1); box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28); } 50% { transform: scale(1.015); box-shadow: 0 10px 24px rgba(37, 99, 235, 0.34); } }
         @keyframes ac-card-bounce-once { 0% { transform: translateY(10px); opacity: 0; } 60% { transform: translateY(-3px); opacity: 1; } 100% { transform: translateY(0); } }
+        @keyframes ac-cta-shine { 0%, 100% { left: -120%; } 45%, 55% { left: 130%; } }
+        #ac-widget-card.ac-compact { width: auto; max-width: none; animation: none !important; }
+        #ac-widget-card.ac-compact #ac-widget-card-close { display: none; }
+        #ac-widget-card.ac-compact #ac-widget-card-copy { display: none !important; }
+        #ac-widget-card.ac-compact #ac-widget-card-body { display: flex; flex-direction: column; align-items: stretch; grid-template-columns: unset; grid-template-areas: unset; padding: 12px; gap: 10px; width: auto; }
+        #ac-widget-card.ac-compact #ac-widget-card-left { display: flex !important; flex-direction: column; width: 136px; max-width: none; margin-top: 0; align-self: center; }
+        #ac-widget-card.ac-compact #ac-widget-card-image-wrap { width: 136px; height: 132px; max-width: none; }
+        #ac-widget-card.ac-compact #ac-widget-card-cta { width: 100%; max-width: none; white-space: normal; line-height: 1.3; padding: 10px 8px; font-size: 10px; min-height: 0; border-radius: 11px; }
+        @media (hover: hover) and (pointer: fine) {
+            #ac-widget-card-cta:hover { transform: translateY(-1px); }
+            #ac-widget-card-close:hover { transform: translateY(-1px); }
+        }
         @media (prefers-reduced-motion: reduce) {
-            #ac-widget-card, #ac-widget-card-cta { animation: none !important; transition: none !important; }
+            #ac-widget-card, #ac-widget-card.ac-animate-slide-up.visible, #ac-widget-card.ac-animate-bounce-once.visible { animation: none !important; background: linear-gradient(120deg, rgba(30, 58, 138, 0.55), rgba(37, 99, 235, 0.45), rgba(212, 175, 55, 0.35)); transition: none !important; }
+            #ac-widget-card-cta, #ac-widget-card-cta::after, #ac-widget-card-close { animation: none !important; transition: none !important; }
+            #ac-widget-card-cta:hover, #ac-widget-card-close:hover { transform: none !important; }
         }
         @media (max-width: 640px) {
             #ac-widget-root { bottom: 12px; right: 12px; left: 12px; }
             #ac-widget-teaser { display: none; }
             #ac-widget-card { width: calc(100vw - 24px); max-width: none; }
-            #ac-widget-card-body { grid-template-columns: 104px 1fr; gap: 12px; padding: 14px; }
-            #ac-widget-card-image-wrap { width: 104px; height: 104px; }
+            #ac-widget-card-body { grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: auto auto; grid-template-areas: "image copy" "cta cta"; gap: 10px 11px; padding: 13px 13px calc(13px + env(safe-area-inset-bottom, 0px)) 12px; align-items: start; }
+            #ac-widget-card-left { display: contents; margin-top: 0; width: auto; max-width: none; }
+            #ac-widget-card-image-wrap { grid-area: image; width: 84px; height: 84px; max-width: 84px; border-radius: 14px; padding: 3px; box-shadow: 0 8px 20px rgba(30, 58, 138, 0.12); }
+            #ac-widget-card-image, #ac-widget-card-image-fallback { border-radius: 11px; }
+            #ac-widget-card-image-fallback { font-size: 22px; }
+            #ac-widget-card-copy { grid-area: copy; padding: 0 22px 0 0; gap: 5px; }
+            #ac-widget-card-title { font-size: 14px; }
+            #ac-widget-card-subtitle { font-size: 11px; line-height: 1.5; }
+            #ac-widget-card-cta { grid-area: cta; width: 100%; max-width: none; border-radius: 999px; padding: 11px 14px; min-height: 42px; font-size: 12px; }
+            #ac-widget-card.ac-compact { width: auto; max-width: calc(100vw - 24px); }
+            #ac-widget-card.ac-compact #ac-widget-card-body { display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+            #ac-widget-card.ac-compact #ac-widget-card-left { display: flex !important; width: 120px; align-self: center; }
+            #ac-widget-card.ac-compact #ac-widget-card-image-wrap { width: 120px; height: 116px; max-width: none; grid-area: unset; }
+            #ac-widget-card.ac-compact #ac-widget-card-cta { grid-area: unset; border-radius: 11px; font-size: 10px; padding: 10px 8px; min-height: 0; }
             #ac-widget-panel.open { width: 100%; max-width: 100%; height: min(72vh, 560px); }
             #ac-widget-panel.expanded.open { width: 100%; max-width: 100%; height: calc(100vh - 24px); margin-bottom: 8px; border-radius: 12px; }
         }
@@ -412,6 +498,39 @@
         }
     }
 
+    function restoreCardCollapsedPreference() {
+        try {
+            state.cardCollapsed = sessionStorage.getItem(`ac_widget_card_collapsed_${widgetKey}`) === '1';
+        } catch {
+            state.cardCollapsed = false;
+        }
+    }
+
+    function persistCardCollapsed(collapsed) {
+        try {
+            if (collapsed) {
+                sessionStorage.setItem(`ac_widget_card_collapsed_${widgetKey}`, '1');
+            } else {
+                sessionStorage.removeItem(`ac_widget_card_collapsed_${widgetKey}`);
+            }
+        } catch {
+            // Ignore storage failures.
+        }
+    }
+
+    function applyCardCompactState() {
+        const card = document.getElementById('ac-widget-card');
+        if (!card) {
+            return;
+        }
+
+        card.classList.toggle('ac-compact', state.cardCollapsed);
+        card.setAttribute(
+            'aria-label',
+            state.cardCollapsed ? 'Counsellor quick start' : 'Counsellor invitation',
+        );
+    }
+
     function prefersReducedMotion() {
         return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
     }
@@ -434,17 +553,29 @@
         }
     }
 
-    function dismissCardLauncher() {
-        hideCardLauncher();
+    function collapseCardLauncher() {
+        state.cardCollapsed = true;
+        persistCardCollapsed(true);
 
         if (state.cardReshowTimer) {
             clearTimeout(state.cardReshowTimer);
+            state.cardReshowTimer = null;
         }
 
-        state.cardReshowTimer = setTimeout(() => {
-            state.cardReshowTimer = null;
+        if (state.cardTimer) {
+            clearTimeout(state.cardTimer);
+            state.cardTimer = null;
+        }
+
+        applyCardCompactState();
+
+        if (!shouldSuppressCardLauncher()) {
             showCardLauncher();
-        }, cardSnoozeDelayMs());
+        }
+    }
+
+    function dismissCardLauncher() {
+        collapseCardLauncher();
     }
 
     function applyCardLauncherContent() {
@@ -511,7 +642,7 @@
 
         card.classList.remove('ac-animate-slide-up', 'ac-animate-bounce-once');
         cta.classList.remove('ac-animate-pulse');
-        if (!prefersReducedMotion()) {
+        if (!state.cardCollapsed && !prefersReducedMotion()) {
             const animation = config.animation || 'soft_slide_up';
             if (animation === 'soft_slide_up' || animation === 'gentle_pulse') {
                 card.classList.add('ac-animate-slide-up');
@@ -529,6 +660,8 @@
         } else {
             card.classList.remove('ac-position-left');
         }
+
+        applyCardCompactState();
     }
 
     function showCardLauncher() {
@@ -542,6 +675,7 @@
         }
 
         applyCardLauncherContent();
+        applyCardCompactState();
         card.classList.add('visible');
         state.cardVisible = true;
     }
@@ -554,6 +688,12 @@
 
         if (shouldSuppressCardLauncher()) {
             hideCardLauncher();
+
+            return;
+        }
+
+        if (state.cardCollapsed) {
+            showCardLauncher();
 
             return;
         }
@@ -621,6 +761,7 @@
         state.teaserDismissed = true;
         hideTeaser();
         hideCardLauncher();
+        dismissReplyNotification();
         panel.classList.add('open');
 
         const ready = await ensureSession();
@@ -669,6 +810,9 @@
         if (root && branding.widget_position === 'bottom_left') {
             root.style.left = '20px';
             root.style.right = 'auto';
+            root.classList.add('ac-position-left');
+        } else if (root) {
+            root.classList.remove('ac-position-left');
         }
         if (panel) {
             panel.classList.toggle('expanded', state.expanded);
@@ -734,6 +878,214 @@
         document.getElementById('ac-typing-indicator')?.remove();
     }
 
+    function escapeHtml(text) {
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function linkLabelFromUrl(url) {
+        try {
+            const parsed = new URL(url);
+            const path = parsed.pathname.toLowerCase();
+            const fileName = path.split('/').pop() || '';
+
+            if (path.includes('enquiry')) {
+                return 'Open enquiry form';
+            }
+
+            if (path.includes('students') || path.includes('register')) {
+                return 'Register online (₹199)';
+            }
+
+            if (/\.pdf$/i.test(path)) {
+                if (/brochure/i.test(path) || /brochure/i.test(fileName)) {
+                    return 'Download brochure';
+                }
+
+                const baseName = fileName.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim();
+
+                return baseName ? `Download ${baseName}` : 'Download PDF';
+            }
+
+            if (/\.(doc|docx|zip|xlsx?|pptx?)$/i.test(path)) {
+                return 'Download file';
+            }
+
+            if (/brochure|download/i.test(path)) {
+                return 'Download brochure';
+            }
+
+            if (parsed.hostname.toLowerCase().includes('irme.in')) {
+                const page = fileName.replace(/\.php$/i, '').replace(/[-_]+/g, ' ').trim();
+
+                if (page) {
+                    return page.charAt(0).toUpperCase() + page.slice(1);
+                }
+            }
+
+            return 'Open link';
+        } catch {
+            return 'Open link';
+        }
+    }
+
+    function linkKindFromUrl(url) {
+        try {
+            const path = new URL(url).pathname.toLowerCase();
+
+            if (/\.(pdf|doc|docx|zip|xlsx?|pptx?)$/i.test(path) || /brochure|download/i.test(path)) {
+                return 'download';
+            }
+
+            if (/enquiry|students|register|apply|admission/i.test(path)) {
+                return 'form';
+            }
+
+            return 'external';
+        } catch {
+            return 'external';
+        }
+    }
+
+    function linkIconForKind(kind) {
+        if (kind === 'download') {
+            return '↓';
+        }
+
+        if (kind === 'form') {
+            return '↗';
+        }
+
+        return '↗';
+    }
+
+    function buildMessageLink(url, customLabel) {
+        const safeUrl = String(url).replace(/"/g, '&quot;');
+        const label = escapeHtml(String(customLabel || linkLabelFromUrl(url)).trim());
+        const kind = linkKindFromUrl(url);
+        const icon = linkIconForKind(kind);
+
+        return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="ac-msg-link ac-msg-link-${kind}"><span class="ac-msg-link-icon" aria-hidden="true">${icon}</span><span class="ac-msg-link-text">${label}</span></a>`;
+    }
+
+    function enrichInlineText(text) {
+        let html = escapeHtml(text);
+
+        html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s<>"')]+)\)/gi, (_, label, url) => {
+            const trimmed = url.replace(/[.,;:!?)]+$/g, '');
+
+            return buildMessageLink(trimmed, label.trim());
+        });
+
+        html = html.replace(/(\bhttps?:\/\/[^\s<>"']+)/gi, (match, _group, offset, full) => {
+            const before = full.slice(Math.max(0, offset - 7), offset);
+
+            if (before.includes('href="') || before.includes("href='")) {
+                return match;
+            }
+
+            const trimmed = match.replace(/[.,;:!?)]+$/g, '');
+            const trailing = match.slice(trimmed.length);
+
+            return `${buildMessageLink(trimmed)}${escapeHtml(trailing)}`;
+        });
+
+        html = html.replace(
+            /\b(INR\s?[\d,]+(?:\.\d+)?|₹\s?[\d,]+(?:\.\d+)?)\b/gi,
+            '<span class="ac-msg-highlight">$1</span>',
+        );
+
+        html = html.replace(
+            /(\+91[\s-]?[6-9]\d{9}|\+91[\s-]?\d{10}|\b[6-9]\d{9}\b)/g,
+            (match) => {
+                const digits = match.replace(/\D/g, '');
+                const normalized = digits.length === 10 ? `+91${digits}` : `+${digits}`;
+
+                return `<a href="tel:${normalized}" class="ac-msg-tel">${match}</a>`;
+            },
+        );
+
+        return html;
+    }
+
+    function parseAssistantMessage(text) {
+        const rawLines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean);
+        const bullets = [];
+        const opening = [];
+        let followUp = null;
+        const lines = [...rawLines];
+
+        if (lines.length > 1 && /\?\s*$/.test(lines[lines.length - 1]) && !/^•\s/.test(lines[lines.length - 1]) && !/^[-*]\s/.test(lines[lines.length - 1])) {
+            followUp = lines.pop();
+        }
+
+        lines.forEach((line) => {
+            if (/^•\s+/.test(line) || /^[-*]\s+/.test(line)) {
+                bullets.push(line.replace(/^•\s+/, '').replace(/^[-*]\s+/, ''));
+            } else {
+                opening.push(line);
+            }
+        });
+
+        return {
+            opening: opening.join(' '),
+            bullets,
+            followUp,
+        };
+    }
+
+    function formatMessageHtml(body, roleClass) {
+        if (roleClass === 'visitor') {
+            return `<div class="ac-msg-rich"><p class="ac-msg-lead">${enrichInlineText(body)}</p></div>`;
+        }
+
+        const parsed = parseAssistantMessage(body);
+        const hasStructure = parsed.opening || parsed.bullets.length > 0 || parsed.followUp;
+
+        if (!hasStructure) {
+            return `<div class="ac-msg-rich"><p class="ac-msg-lead">${enrichInlineText(body)}</p></div>`;
+        }
+
+        let html = '<div class="ac-msg-rich">';
+
+        if (parsed.opening) {
+            html += `<p class="ac-msg-lead">${enrichInlineText(parsed.opening)}</p>`;
+        }
+
+        if (parsed.bullets.length > 0) {
+            html += '<ul class="ac-msg-list">';
+            parsed.bullets.forEach((bullet) => {
+                html += `<li>${enrichInlineText(bullet)}</li>`;
+            });
+            html += '</ul>';
+        }
+
+        if (parsed.followUp) {
+            html += `<p class="ac-msg-followup">${enrichInlineText(parsed.followUp)}</p>`;
+        }
+
+        html += '</div>';
+
+        return html;
+    }
+
+    function setMessageContent(element, prefix, body, roleClass) {
+        element.textContent = '';
+
+        if (prefix) {
+            element.appendChild(document.createTextNode(prefix));
+        }
+
+        const content = document.createElement('div');
+        content.className = 'ac-msg-content';
+        content.innerHTML = formatMessageHtml(body, roleClass);
+        element.appendChild(content);
+    }
+
     function renderMessages() {
         const container = messagesContainer();
         if (!container) {
@@ -758,7 +1110,7 @@
             } else {
                 div.className = `ac-msg ${roleClass}${message.archived ? ' archived' : ''}`;
                 const prefix = message.sender_name ? `${message.sender_name}: ` : '';
-                div.textContent = prefix + message.body;
+                setMessageContent(div, prefix, message.body, roleClass);
             }
 
             container.appendChild(div);
@@ -999,7 +1351,202 @@
         const el = document.getElementById('ac-widget-error');
         if (el) {
             el.textContent = message || '';
+            el.classList.toggle('ac-status-success', false);
         }
+    }
+
+    function showStatus(message, { success = false } = {}) {
+        const el = document.getElementById('ac-widget-error');
+        if (el) {
+            el.textContent = message || '';
+            el.classList.toggle('ac-status-success', Boolean(success && message));
+        }
+    }
+
+    function appendSystemNotice(body) {
+        state.messages.push({ role: 'system', body });
+        renderMessages();
+    }
+
+    function isIncomingReplyRole(role) {
+        return role === 'assistant' || role === 'system' || role === 'counsellor';
+    }
+
+    function shouldNotifyForReply() {
+        return document.hidden || !state.open;
+    }
+
+    function truncatePreview(text, max = 140) {
+        const clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (clean.length <= max) {
+            return clean;
+        }
+
+        return `${clean.slice(0, max - 1)}…`;
+    }
+
+    async function ensureNotificationPermission() {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'default') {
+            return Notification?.permission || 'denied';
+        }
+
+        try {
+            return await Notification.requestPermission();
+        } catch {
+            return 'denied';
+        }
+    }
+
+    function playReplySound() {
+        try {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) {
+                return;
+            }
+
+            if (!state.audioContext) {
+                state.audioContext = new Ctx();
+            }
+
+            const ctx = state.audioContext;
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+
+            const start = ctx.currentTime;
+            [523.25, 659.25].forEach((frequency, index) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                const at = start + (index * 0.13);
+
+                osc.type = 'sine';
+                osc.frequency.value = frequency;
+                gain.gain.setValueAtTime(0.0001, at);
+                gain.gain.exponentialRampToValueAtTime(0.07, at + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(at);
+                osc.stop(at + 0.22);
+            });
+        } catch {
+            // Ignore audio failures (autoplay restrictions, unsupported browsers).
+        }
+    }
+
+    function flashDocumentTitle() {
+        if (!document.hidden) {
+            return;
+        }
+
+        const original = state.originalDocumentTitle || document.title;
+        let showAlert = false;
+
+        if (state.titleFlashTimer) {
+            clearInterval(state.titleFlashTimer);
+        }
+
+        state.titleFlashTimer = setInterval(() => {
+            document.title = showAlert ? `New reply — ${original}` : original;
+            showAlert = !showAlert;
+        }, 1100);
+    }
+
+    function restoreDocumentTitle() {
+        if (state.titleFlashTimer) {
+            clearInterval(state.titleFlashTimer);
+            state.titleFlashTimer = null;
+        }
+
+        if (state.originalDocumentTitle) {
+            document.title = state.originalDocumentTitle;
+        }
+    }
+
+    function updateUnreadBadge() {
+        const badge = document.getElementById('ac-widget-toggle-badge');
+        if (!badge) {
+            return;
+        }
+
+        badge.classList.toggle('ac-unread', state.unreadReplyCount > 0 && !state.open);
+    }
+
+    function dismissReplyNotification() {
+        state.unreadReplyCount = 0;
+        updateUnreadBadge();
+
+        const toast = document.getElementById('ac-widget-reply-toast');
+        if (toast) {
+            toast.classList.remove('visible');
+        }
+
+        if (state.replyToastTimer) {
+            clearTimeout(state.replyToastTimer);
+            state.replyToastTimer = null;
+        }
+
+        restoreDocumentTitle();
+    }
+
+    function showReplyToast(preview) {
+        const toast = document.getElementById('ac-widget-reply-toast');
+        const body = document.getElementById('ac-widget-reply-toast-body');
+        if (!toast || !body) {
+            return;
+        }
+
+        body.textContent = preview;
+        toast.classList.add('visible');
+
+        if (state.replyToastTimer) {
+            clearTimeout(state.replyToastTimer);
+        }
+
+        state.replyToastTimer = setTimeout(() => {
+            toast.classList.remove('visible');
+        }, 12000);
+    }
+
+    function showBrowserNotification(preview) {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+            return;
+        }
+
+        try {
+            const notification = new Notification(`${assistantLabel()} replied`, {
+                body: preview,
+                tag: `ac-widget-reply-${widgetKey}`,
+                renotify: true,
+            });
+
+            notification.onclick = () => {
+                window.focus();
+                openWidgetPanel();
+                dismissReplyNotification();
+                notification.close();
+            };
+        } catch {
+            // Ignore notification failures.
+        }
+    }
+
+    function notifyIncomingReply(message) {
+        if (!message || !isIncomingReplyRole(message.role || 'system')) {
+            return;
+        }
+
+        if (!shouldNotifyForReply()) {
+            return;
+        }
+
+        const preview = truncatePreview(message.body);
+        state.unreadReplyCount += 1;
+        updateUnreadBadge();
+        playReplySound();
+        flashDocumentTitle();
+        showReplyToast(preview);
+        showBrowserNotification(preview);
     }
 
     function showSessionRecovery() {
@@ -1176,7 +1723,12 @@
         }
 
         state.pollTimer = setInterval(async () => {
-            if (!state.token || !state.open) {
+            if (!state.token) {
+                return;
+            }
+
+            const waitingForHuman = state.mode === 'handoff_requested' || state.mode === 'human';
+            if (!state.open && !waitingForHuman) {
                 return;
             }
 
@@ -1187,6 +1739,7 @@
                 (data.messages || []).forEach((message) => {
                     if (!state.messages.find((m) => m.uuid === message.uuid)) {
                         state.messages.push(message);
+                        notifyIncomingReply(message);
                     }
                 });
                 renderMessages();
@@ -1211,6 +1764,7 @@
         renderMessages();
 
         try {
+            await ensureNotificationPermission();
             const requestId = window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
             const data = await api('/messages', {
                 method: 'POST',
@@ -1242,12 +1796,14 @@
             }
 
             if (data.reply) {
-                state.messages.push({
+                const replyMessage = {
                     uuid: data.reply.uuid,
                     role: data.reply.role || 'system',
                     body: data.reply.body,
                     sender_name: data.reply.sender_name,
-                });
+                };
+                state.messages.push(replyMessage);
+                notifyIncomingReply(replyMessage);
             }
 
             state.mode = data.mode || state.mode;
@@ -1284,6 +1840,8 @@
     }
 
     async function useBrowserLocation() {
+        const chip = document.getElementById('ac-widget-location-chip');
+
         if (!navigator.geolocation) {
             showError('Location is not available in this browser. Please type your city and state in chat.');
             state.locationChipDismissed = true;
@@ -1292,32 +1850,56 @@
             return;
         }
 
+        if (chip) {
+            chip.disabled = true;
+            chip.textContent = 'Getting location…';
+        }
+
+        showStatus('Requesting your location…');
+
         navigator.geolocation.getCurrentPosition(
             async (position) => {
                 try {
-                    const city = 'Nearby area';
-                    await api('/location', {
+                    showStatus('Saving your location…');
+
+                    const data = await api('/location', {
                         method: 'POST',
                         body: JSON.stringify({
-                            city,
+                            city: 'Nearby area',
                             state: null,
                             consent: true,
                             latitude: position.coords.latitude,
                             longitude: position.coords.longitude,
                         }),
                     });
+
                     state.showLocationChip = false;
                     state.locationChipDismissed = true;
                     updateLocationChip();
-                    showError('');
+
+                    const label = (data.city_state || [data.city, data.state].filter(Boolean).join(', ')).trim();
+                    const notice = label
+                        ? `Thanks — location saved (${label}).`
+                        : 'Thanks — location saved.';
+
+                    appendSystemNotice(notice);
+                    showStatus(notice, { success: true });
                 } catch (error) {
                     showError('Could not save location. Please type your city and state in chat.');
+                    if (chip) {
+                        chip.disabled = false;
+                        chip.textContent = 'Use my location';
+                    }
                 }
             },
             () => {
                 showError('Location permission denied. Please type your city and state in chat.');
                 state.locationChipDismissed = true;
                 updateLocationChip();
+                if (chip) {
+                    chip.disabled = false;
+                    chip.textContent = 'Use my location';
+                }
             },
             { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
         );
@@ -1442,17 +2024,21 @@
         card.setAttribute('role', 'dialog');
         card.setAttribute('aria-label', 'Counsellor invitation');
         card.innerHTML = `
-            <button id="ac-widget-card-close" type="button" aria-label="Dismiss invitation">&times;</button>
-            <div id="ac-widget-card-body">
-                <div id="ac-widget-card-image-wrap">
-                    <img id="ac-widget-card-image" alt="" />
-                    <div id="ac-widget-card-image-fallback" aria-hidden="true"></div>
-                </div>
-                <div id="ac-widget-card-copy">
-                    <div id="ac-widget-card-title"></div>
-                    <div id="ac-widget-card-subtitle"></div>
-                    <div id="ac-widget-card-trust"></div>
-                    <button id="ac-widget-card-cta" type="button"></button>
+            <div id="ac-widget-card-inner">
+                <button id="ac-widget-card-close" type="button" aria-label="Dismiss invitation">&times;</button>
+                <div id="ac-widget-card-body">
+                    <div id="ac-widget-card-left">
+                        <div id="ac-widget-card-image-wrap">
+                            <img id="ac-widget-card-image" alt="" />
+                            <div id="ac-widget-card-image-fallback" aria-hidden="true"></div>
+                        </div>
+                        <button id="ac-widget-card-cta" type="button"></button>
+                    </div>
+                    <div id="ac-widget-card-copy">
+                        <div id="ac-widget-card-title"></div>
+                        <div id="ac-widget-card-subtitle"></div>
+                        <div id="ac-widget-card-trust"></div>
+                    </div>
                 </div>
             </div>
         `;
@@ -1460,10 +2046,22 @@
         root.appendChild(teaser);
         root.appendChild(panel);
         root.appendChild(card);
+
+        const replyToast = document.createElement('div');
+        replyToast.id = 'ac-widget-reply-toast';
+        replyToast.setAttribute('role', 'status');
+        replyToast.innerHTML = `
+            <button id="ac-widget-reply-toast-close" type="button" aria-label="Dismiss notification">&times;</button>
+            <div id="ac-widget-reply-toast-title">New reply ready</div>
+            <div id="ac-widget-reply-toast-body"></div>
+            <button id="ac-widget-reply-toast-open" type="button">Open chat</button>
+        `;
+        root.appendChild(replyToast);
         root.appendChild(toggle);
         document.body.appendChild(root);
 
         clearLegacyCardDismissStorage();
+        restoreCardCollapsedPreference();
         toggle.style.display = 'none';
         teaser.style.display = 'none';
         card.style.display = 'none';
@@ -1472,6 +2070,19 @@
         bindHandoffActions();
         document.getElementById('ac-widget-location-chip')?.addEventListener('click', () => {
             useBrowserLocation();
+        });
+        document.getElementById('ac-widget-reply-toast-close')?.addEventListener('click', () => {
+            dismissReplyNotification();
+        });
+        document.getElementById('ac-widget-reply-toast-open')?.addEventListener('click', async () => {
+            dismissReplyNotification();
+            await openWidgetPanel();
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                restoreDocumentTitle();
+            }
         });
 
         // Subtle teaser: reveal shortly after load, auto-hide, and reappear only on hover/focus.

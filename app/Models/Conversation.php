@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 #[Fillable([
     'uuid',
     'tenant_id',
+    'tenant_site_id',
     'visitor_id',
     'lead_id',
     'human_owner_id',
@@ -85,6 +86,11 @@ class Conversation extends Model
     public function tenant(): BelongsTo
     {
         return $this->belongsTo(Tenant::class);
+    }
+
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(TenantSite::class, 'tenant_site_id');
     }
 
     public function visitor(): BelongsTo

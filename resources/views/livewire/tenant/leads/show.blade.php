@@ -4,16 +4,15 @@ use App\Enums\Billing\PlanFeature;
 use App\Enums\Leads\LeadStage;
 use App\Enums\Leads\LeadTaskPriority;
 use App\Enums\Leads\LeadTaskType;
-use App\Enums\Tenancy\TenantRole;
 use App\Models\Lead;
 use App\Models\Tenant;
-use App\Models\TenantMembership;
 use App\Models\User;
 use App\Services\Billing\EntitlementResolver;
 use App\Services\Leads\LeadAssignmentService;
 use App\Services\Leads\LeadLifecycleService;
 use App\Services\Leads\LeadTaskService;
 use App\Services\Leads\LeadWorkflowService;
+use App\Services\Tenancy\TenantSiteCounsellorService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
@@ -56,7 +55,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
         $this->lead = $lead;
     }
 
-    public function with(EntitlementResolver $entitlements): array
+    public function with(EntitlementResolver $entitlements, TenantSiteCounsellorService $siteCounsellors): array
     {
         return [
             'allowed' => $entitlements->check($this->tenant, PlanFeature::LeadManagement)->isAllowed(),
@@ -64,7 +63,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
             'notes' => $this->lead->notes()->with('author')->latest('id')->get(),
             'assignments' => $this->lead->assignments()->with(['assignee', 'assigner'])->latest('id')->get(),
             'tasks' => $this->lead->tasks()->with('assignee')->latest('id')->limit(20)->get(),
-            'counsellors' => TenantMembership::query()->with('user')->where('tenant_id', $this->tenant->id)->where('role', TenantRole::Staff->value)->where('status', 'active')->get(),
+            'counsellors' => $siteCounsellors->assignableCounsellorsForLead($this->lead),
             'messages' => $this->lead->conversation?->messages()->orderBy('id')->get() ?? collect(),
         ];
     }
@@ -193,6 +192,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
             <div><dt class="text-zinc-500">Name</dt><dd>{{ $lead->full_name }}</dd></div>
             <div><dt class="text-zinc-500">Mobile</dt><dd>{{ $lead->mobile ?? '—' }}</dd></div>
             <div><dt class="text-zinc-500">Email</dt><dd>{{ $lead->email ?? '—' }}</dd></div>
+            <div><dt class="text-zinc-500">Location</dt><dd>{{ $lead->locationLabel() ?? '—' }}</dd></div>
             <div><dt class="text-zinc-500">Stage</dt><dd>{{ $lead->stage->label() }}</dd></div>
             <div><dt class="text-zinc-500">Assigned</dt><dd>{{ $lead->assignee?->name ?? 'Unassigned' }}</dd></div>
             <div><dt class="text-zinc-500">Next follow-up</dt><dd>{{ $lead->next_follow_up_at?->toDayDateTimeString() ?? '—' }}</dd></div>
@@ -269,8 +269,8 @@ new #[Layout('components.layouts.tenant')] class extends Component {
             <form wire:submit="assign" class="grid max-w-md gap-3 rounded-lg border border-zinc-800 p-4">
                 <flux:select wire:model="assign_to" label="Counsellor" required>
                     <option value="">Select counsellor</option>
-                    @foreach ($counsellors as $membership)
-                        <option value="{{ $membership->user_id }}">{{ $membership->user->name }}</option>
+                    @foreach ($counsellors as $counsellor)
+                        <option value="{{ $counsellor->id }}">{{ $counsellor->name }}</option>
                     @endforeach
                 </flux:select>
                 <flux:textarea wire:model="assignment_note" label="Assignment note" rows="2" />

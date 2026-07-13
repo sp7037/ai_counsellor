@@ -7,7 +7,7 @@ use Livewire\Attributes\Layout;
 use Livewire\Features\SupportFileUploads\WithFileUploads;
 use Livewire\Volt\Component;
 
-new #[Layout('components.layouts.tenant')] class extends Component {
+new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
     use WithFileUploads;
 
     public Tenant $tenant;
@@ -61,9 +61,6 @@ new #[Layout('components.layouts.tenant')] class extends Component {
 }; ?>
 
 <x-slot:heading>Source documents</x-slot:heading>
-<x-slot:actions>
-    <flux:button href="{{ route('tenant.knowledge.index', $tenant) }}" wire:navigate variant="ghost" size="sm">Back</flux:button>
-</x-slot:actions>
 
 <div class="grid gap-6">
     @can('upload', [App\Models\KnowledgeDocument::class, $tenant])

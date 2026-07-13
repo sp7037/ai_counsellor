@@ -387,4 +387,48 @@ class WidgetUxTest extends TestCase
 
         $this->assertStringContainsString('ac-widget-statusbar.visible', $js);
     }
+
+    public function test_browser_location_saves_to_identity_matched_lead(): void
+    {
+        ['tenant' => $tenant, 'key' => $key] = $this->createWidgetReadyTenant();
+
+        $existingLead = \App\Models\Lead::query()->create([
+            'tenant_id' => $tenant->id,
+            'full_name' => 'Rakesh',
+            'mobile' => '8978898989',
+            'source' => 'widget_conversation',
+            'stage' => 'new',
+            'qualification_status' => 'unqualified',
+            'priority' => 'normal',
+        ]);
+
+        $token = $this->postJson('/widget/v1/session', ['widget_key' => $key->public_key], [
+            'Origin' => 'http://127.0.0.1:8000',
+        ])->json('session_token');
+
+        $headers = [
+            'Origin' => 'http://127.0.0.1:8000',
+            'Authorization' => 'Bearer '.$token,
+        ];
+
+        $this->postJson('/widget/v1/messages', [
+            'body' => '8978898989 and name is Rakesh',
+            'request_id' => (string) str()->uuid(),
+        ], $headers)->assertOk();
+
+        $this->postJson('/widget/v1/location', [
+            'city' => 'Deoband',
+            'state' => 'Uttar Pradesh',
+            'consent' => true,
+        ], $headers)
+            ->assertOk()
+            ->assertJsonPath('city_state', 'Deoband, Uttar Pradesh');
+
+        $existingLead->refresh();
+
+        $this->assertSame('Deoband', $existingLead->location);
+        $this->assertSame('Uttar Pradesh', $existingLead->state);
+        $this->assertSame('Deoband, Uttar Pradesh', $existingLead->locationLabel());
+        $this->assertSame('Deoband, Uttar Pradesh', $existingLead->metadata['city_state'] ?? null);
+    }
 }

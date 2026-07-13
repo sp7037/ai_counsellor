@@ -25,6 +25,9 @@ class PlansSeeder extends Seeder
                     [PlanFeature::LeadManagement, true, 50],
                     [PlanFeature::CounsellorWorkspace, true, 1],
                     [PlanFeature::HumanHandoff, true, 2],
+                    [PlanFeature::MaxSites, true, 1],
+                    [PlanFeature::MaxVerifiedDomainsPerSite, true, 3],
+                    [PlanFeature::MultiSiteManagement, false, null],
                 ],
             ],
             'starter' => [
@@ -38,6 +41,9 @@ class PlansSeeder extends Seeder
                     [PlanFeature::LeadManagement, true, 200],
                     [PlanFeature::CounsellorWorkspace, true, 2],
                     [PlanFeature::HumanHandoff, false, null],
+                    [PlanFeature::MaxSites, true, 1],
+                    [PlanFeature::MaxVerifiedDomainsPerSite, true, 5],
+                    [PlanFeature::MultiSiteManagement, false, null],
                 ],
             ],
             'professional' => [
@@ -54,6 +60,9 @@ class PlansSeeder extends Seeder
                     [PlanFeature::UsageReporting, true, null],
                     [PlanFeature::CustomAiCredentials, true, null],
                     [PlanFeature::WhatsAppIntegration, true, null],
+                    [PlanFeature::MaxSites, true, 5],
+                    [PlanFeature::MaxVerifiedDomainsPerSite, true, 10],
+                    [PlanFeature::MultiSiteManagement, true, null],
                 ],
             ],
             'enterprise' => [
@@ -72,6 +81,9 @@ class PlansSeeder extends Seeder
                     [PlanFeature::PlatformCredentialFallback, true, null],
                     [PlanFeature::DataExport, true, null],
                     [PlanFeature::WhatsAppIntegration, true, null],
+                    [PlanFeature::MaxSites, true, null],
+                    [PlanFeature::MaxVerifiedDomainsPerSite, true, null],
+                    [PlanFeature::MultiSiteManagement, true, null],
                 ],
             ],
         ];

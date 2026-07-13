@@ -10,7 +10,7 @@ use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
 use Livewire\WithFileUploads;
 
-new #[Layout('components.layouts.tenant')] class extends Component {
+new #[Layout('components.layouts.tenant-configuration')] class extends Component {
     use WithFileUploads;
 
     public Tenant $tenant;
@@ -115,9 +115,6 @@ new #[Layout('components.layouts.tenant')] class extends Component {
 }; ?>
 
 <x-slot:heading>Widget launcher</x-slot:heading>
-<x-slot:actions>
-    <flux:button href="{{ route('tenant.configuration.index', $tenant) }}" wire:navigate variant="ghost" size="sm">Back</flux:button>
-</x-slot:actions>
 
 <div class="grid max-w-2xl gap-6">
     @if (session('status'))

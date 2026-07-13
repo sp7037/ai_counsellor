@@ -8,6 +8,7 @@ use App\Models\Lead;
 use App\Models\LeadFollowUp;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\Tenancy\TenantSiteCounsellorService;
 use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
 
 class LeadDirectoryService
 {
+    public function __construct(
+        private readonly TenantSiteCounsellorService $siteCounsellors,
+    ) {}
+
     public function paginateForTenant(
         Tenant $tenant,
         ?User $counsellor = null,
@@ -22,7 +27,7 @@ class LeadDirectoryService
         int $perPage = 15,
     ): LengthAwarePaginator {
         $query = Lead::query()
-            ->with(['assignee:id,name,email'])
+            ->with(['assignee:id,name,email', 'site:id,name'])
             ->where('tenant_id', $tenant->id)
             ->latest('id');
 
@@ -32,6 +37,14 @@ class LeadDirectoryService
 
         if ($counsellor !== null) {
             $query->where('assigned_to', $counsellor->id);
+
+            if ($this->siteCounsellors->tenantUsesSiteCounsellorScoping($tenant)) {
+                $assignedSiteIds = $this->siteCounsellors->assignedSiteIdsForCounsellor($tenant, $counsellor);
+
+                if ($assignedSiteIds->isNotEmpty()) {
+                    $query->whereIn('tenant_site_id', $assignedSiteIds);
+                }
+            }
         }
 
         if (! empty($filters['search'])) {
@@ -44,7 +57,7 @@ class LeadDirectoryService
             });
         }
 
-        foreach (['stage', 'qualification_status', 'priority', 'source', 'assigned_to'] as $field) {
+        foreach (['stage', 'qualification_status', 'priority', 'source', 'assigned_to', 'tenant_site_id'] as $field) {
             if (! empty($filters[$field])) {
                 $query->where($field, $filters[$field]);
             }

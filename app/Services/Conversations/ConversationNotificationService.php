@@ -53,6 +53,10 @@ class ConversationNotificationService
     private function create(Conversation $conversation, int $userId, string $type, string $title, string $body): void
     {
         try {
+            $conversation->loadMissing('site');
+            $siteLabel = $conversation->site?->name;
+            $fullBody = $siteLabel ? "{$body} ({$siteLabel})" : $body;
+
             LeadNotification::query()->create([
                 'tenant_id' => $conversation->tenant_id,
                 'user_id' => $userId,
@@ -60,7 +64,7 @@ class ConversationNotificationService
                 'conversation_id' => $conversation->id,
                 'type' => $type,
                 'title' => $title,
-                'body' => $body,
+                'body' => $fullBody,
             ]);
         } catch (\Throwable) {
             // Notification failure must not break workflows.

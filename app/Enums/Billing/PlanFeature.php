@@ -18,6 +18,9 @@ enum PlanFeature: string
     case AdvancedQualification = 'advanced_qualification';
     case SuggestedReplies = 'suggested_replies';
     case WhatsAppIntegration = 'whatsapp_integration';
+    case MaxSites = 'max_sites';
+    case MaxVerifiedDomainsPerSite = 'max_verified_domains_per_site';
+    case MultiSiteManagement = 'multi_site_management';
 
     public function label(): string
     {
@@ -36,6 +39,9 @@ enum PlanFeature: string
             self::AdvancedQualification => 'Advanced qualification',
             self::SuggestedReplies => 'Suggested replies',
             self::WhatsAppIntegration => 'WhatsApp integration',
+            self::MaxSites => 'Websites / apps',
+            self::MaxVerifiedDomainsPerSite => 'Verified domains per site',
+            self::MultiSiteManagement => 'Multi-site management',
         };
     }
 

@@ -48,6 +48,7 @@ class WidgetGatewayController extends Controller
             $validated['widget_key'],
             $request->headers->get('Origin'),
             $request->headers->get('Referer'),
+            $request,
         );
 
         $availability = $this->widgetEntitlements->widgetAvailability($resolved['tenant']);
@@ -66,6 +67,7 @@ class WidgetGatewayController extends Controller
             $validated['source_url'] ?? null,
             $validated['locale'] ?? null,
             $validated['fingerprint'] ?? null,
+            $resolved['tenant_site']->id,
         );
 
         $publicConfig = $this->publicConfigService->forTenant($resolved['tenant']);
@@ -92,6 +94,7 @@ class WidgetGatewayController extends Controller
             $validated['widget_key'],
             $request->headers->get('Origin'),
             $request->headers->get('Referer'),
+            $request,
         );
 
         // Establish tenant scope (same as the session middleware) so settings resolve safely.
@@ -134,6 +137,8 @@ class WidgetGatewayController extends Controller
             $session->tenant,
             $validated['q'],
             config('knowledge.max_search_results', 20),
+            $session->tenant_site_id,
+            $session->conversation,
         );
 
         return response()->json([
@@ -254,7 +259,7 @@ class WidgetGatewayController extends Controller
             'longitude' => ['nullable', 'numeric'],
         ]);
 
-        $this->conversationService->updateVisitorLocation(
+        $result = $this->conversationService->updateVisitorLocation(
             $session,
             $validated['city'],
             $validated['state'] ?? null,
@@ -262,7 +267,18 @@ class WidgetGatewayController extends Controller
             isset($validated['longitude']) ? (float) $validated['longitude'] : null,
         );
 
-        return response()->json(['message' => 'Location saved.']);
+        if (! ($result['saved'] ?? false)) {
+            return response()->json([
+                'message' => 'Could not save location. Please type your city and state in chat.',
+            ], 422);
+        }
+
+        return response()->json([
+            'message' => 'Location saved.',
+            'city' => $result['city'] ?? null,
+            'state' => $result['state'] ?? null,
+            'city_state' => $result['city_state'] ?? null,
+        ]);
     }
 
     public function pollMessages(Request $request): JsonResponse

@@ -93,11 +93,15 @@ abstract class TestCase extends BaseTestCase
         app(TenantContext::class)->resolveForUser($result['user'], $result['tenant']);
         app(TenantContext::class)->enforceIsolation();
 
+        app(\App\Services\Tenancy\TenantSiteBackfillService::class)->backfillTenant($result['tenant']);
+        $defaultSite = $result['tenant']->sites()->where('is_default', true)->first();
+
         $key = $result['tenant']->widgetKeys()->create([
             'public_key' => 'wk_test_'.str()->random(24),
             'name' => 'Test key',
             'status' => WidgetKeyStatus::Active->value,
             'created_by' => $result['user']->id,
+            'tenant_site_id' => $defaultSite?->id,
         ]);
 
         $domain = $result['tenant']->domains()->create([
@@ -106,6 +110,18 @@ abstract class TestCase extends BaseTestCase
             'verified_at' => now(),
             'created_by' => $result['user']->id,
         ]);
+
+        if ($defaultSite !== null) {
+            $defaultSite->domains()->updateOrCreate(
+                ['normalized_domain' => '127.0.0.1'],
+                [
+                    'domain' => '127.0.0.1',
+                    'type' => \App\Enums\Tenancy\TenantSiteDomainType::Primary->value,
+                    'verification_status' => \App\Enums\Tenancy\TenantSiteVerificationStatus::Verified->value,
+                    'verified_at' => now(),
+                ],
+            );
+        }
 
         app(TenantContext::class)->clear();
 

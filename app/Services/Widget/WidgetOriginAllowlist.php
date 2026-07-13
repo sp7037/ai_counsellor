@@ -2,6 +2,8 @@
 
 namespace App\Services\Widget;
 
+use App\Models\TenantSite;
+
 class WidgetOriginAllowlist
 {
     public function __construct(
@@ -9,7 +11,7 @@ class WidgetOriginAllowlist
         private readonly WidgetDomainMatcher $domainMatcher,
     ) {}
 
-    public function allowedOrigin(?string $origin, ?string $referer = null): ?string
+    public function allowedOrigin(?string $origin, ?string $referer = null, ?TenantSite $site = null): ?string
     {
         if ($origin === null || trim($origin) === '') {
             return null;
@@ -23,6 +25,10 @@ class WidgetOriginAllowlist
 
         if ($originHost === null) {
             return null;
+        }
+
+        if ($site !== null) {
+            return $this->domainMatcher->isAllowedForSite($site, $originHost, $origin) ? $origin : null;
         }
 
         return $this->domainMatcher->isVerifiedForAnyTenant($originHost) ? $origin : null;

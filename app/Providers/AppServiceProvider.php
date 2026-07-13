@@ -3,12 +3,14 @@
 namespace App\Providers;
 
 use App\Contracts\Knowledge\KnowledgeRetrievalContract;
+use App\Listeners\RestoreTenantContextForLivewire;
 use App\Services\Auth\PostLoginRedirect;
 use App\Services\Billing\EntitlementResolver;
 use App\Services\Knowledge\PublishedKnowledgeSearchService;
 use Illuminate\Auth\Middleware\RedirectIfAuthenticated;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -36,6 +38,14 @@ class AppServiceProvider extends ServiceProvider
             }
 
             return app(PostLoginRedirect::class)->intendedUrl($user);
+        });
+
+        Livewire::listen('mount', function ($component): void {
+            app(RestoreTenantContextForLivewire::class)->handle($component);
+        });
+
+        Livewire::listen('hydrate', function ($component): void {
+            app(RestoreTenantContextForLivewire::class)->handle($component);
         });
     }
 }

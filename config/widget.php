@@ -28,6 +28,29 @@ return [
         'offer_message' => env('WIDGET_HANDOFF_OFFER_MESSAGE', ''),
     ],
 
+    'contact_capture' => [
+        'name_mobile_after_visitor_messages' => max(1, (int) env('WIDGET_CONTACT_NAME_MOBILE_AFTER_MESSAGES', 1)),
+        'city_state_after_visitor_messages' => max(1, (int) env('WIDGET_CONTACT_CITY_STATE_AFTER_MESSAGES', 2)),
+    ],
+
+    'inquiry_form' => [
+        'enabled' => (bool) env('WIDGET_INQUIRY_FORM_ENABLED', true),
+        'url' => env('WIDGET_INQUIRY_FORM_URL', 'https://irme.in/enquiry.php'),
+        'recommend_after_visitor_messages' => max(1, (int) env('WIDGET_INQUIRY_FORM_AFTER_MESSAGES', 3)),
+    ],
+
+    'knowledge_fallback' => [
+        'enabled' => (bool) env('WIDGET_KNOWLEDGE_FALLBACK_ENABLED', true),
+        'email' => env('WIDGET_KNOWLEDGE_FALLBACK_EMAIL', 'info@irme.in'),
+        'whatsapp' => env('WIDGET_KNOWLEDGE_FALLBACK_WHATSAPP', '+91-7037444888'),
+        'inquiry_form_url' => env('WIDGET_KNOWLEDGE_FALLBACK_INQUIRY_URL', 'https://irme.in/enquiry.php'),
+        'response_time' => env('WIDGET_KNOWLEDGE_FALLBACK_RESPONSE_TIME', '2 hours'),
+    ],
+
+    'geocoding' => [
+        'user_agent' => env('WIDGET_GEOCODING_USER_AGENT', 'AI-Counsellor-Widget/1.0'),
+    ],
+
     'powered_by' => [
         'enabled' => (bool) env('WIDGET_POWERED_BY_ENABLED', true),
         'label' => env('WIDGET_POWERED_BY_LABEL', 'Powered by SR Worlds AI'),

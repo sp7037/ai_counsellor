@@ -74,6 +74,12 @@ new #[Layout('components.layouts.platform')] class extends Component {
             'usage' => $usage->tenantSummary($this->tenant->id),
             'auditLogs' => $audit->paginate(['tenant_id' => $this->tenant->id], 10),
             'memberships' => $this->tenant->memberships()->with('user')->get(),
+            'sites' => $this->tenant->sites()->withCount('domains')->with('domains')->orderByDesc('is_default')->get(),
+            'accessLogs' => \App\Models\TenantSiteAccessLog::query()
+                ->where('tenant_id', $this->tenant->id)
+                ->latest('id')
+                ->limit(20)
+                ->get(),
             'subscription' => $subscription,
             'effectiveStatus' => $subscription?->effectiveStatus(),
             'hasOperationalAccess' => $subscription !== null
@@ -187,6 +193,27 @@ new #[Layout('components.layouts.platform')] class extends Component {
         $this->confirm_slug_change = false;
         session()->flash('status', 'Tenant profile updated.');
     }
+
+    public function approveSite(string $siteUuid, \App\Services\Tenancy\TenantSiteVerificationService $verification): void
+    {
+        Gate::authorize('view', $this->tenant);
+
+        $site = $this->tenant->sites()->where('uuid', $siteUuid)->firstOrFail();
+        $verification->approveManually($site, auth()->user());
+    }
+
+    public function suspendSite(string $siteUuid, \App\Services\Tenancy\TenantSiteService $sites): void
+    {
+        Gate::authorize('view', $this->tenant);
+
+        $site = $this->tenant->sites()->where('uuid', $siteUuid)->firstOrFail();
+
+        try {
+            $sites->suspend($site, auth()->user(), 'Suspended by platform admin');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            session()->flash('status', $exception->getMessage());
+        }
+    }
 }; ?>
 
 <x-slot:heading>{{ $tenant->displayName() }}</x-slot:heading>
@@ -199,7 +226,7 @@ new #[Layout('components.layouts.platform')] class extends Component {
         <flux:callout variant="success">{{ session('status') }}</flux:callout>
     @endif
     <div class="flex flex-wrap gap-2 border-b border-zinc-800 pb-2 text-sm">
-        @foreach (['overview' => 'Overview', 'ai' => 'AI configuration', 'usage' => 'Usage', 'activity' => 'Activity', 'audit' => 'Audit history'] as $key => $label)
+        @foreach (['overview' => 'Overview', 'sites' => 'Sites', 'ai' => 'AI configuration', 'usage' => 'Usage', 'activity' => 'Activity', 'audit' => 'Audit history'] as $key => $label)
             <button type="button" wire:click="$set('tab', '{{ $key }}')" @class([
                 'rounded-md px-3 py-1.5',
                 'bg-zinc-800 text-white' => $tab === $key,
@@ -470,6 +497,71 @@ new #[Layout('components.layouts.platform')] class extends Component {
                     @endforelse
                 </tbody>
             </table>
+        </div>
+    @endif
+
+    @if ($tab === 'sites')
+        <div class="grid gap-6">
+            <div class="overflow-x-auto rounded-lg border border-zinc-800">
+                <table class="min-w-full text-sm">
+                    <thead class="bg-zinc-900 text-left text-zinc-500">
+                        <tr>
+                            <th class="px-4 py-3">Site</th>
+                            <th class="px-4 py-3">Domain</th>
+                            <th class="px-4 py-3">Status</th>
+                            <th class="px-4 py-3">Verification</th>
+                            <th class="px-4 py-3">Last seen</th>
+                            <th class="px-4 py-3">Domains</th>
+                            <th class="px-4 py-3"></th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-zinc-800 text-zinc-200">
+                        @forelse ($sites as $site)
+                            <tr wire:key="platform-site-{{ $site->uuid }}">
+                                <td class="px-4 py-3">{{ $site->name }}@if ($site->is_default) <span class="text-zinc-500">(default)</span>@endif</td>
+                                <td class="px-4 py-3">{{ $site->primary_domain ?? '—' }}</td>
+                                <td class="px-4 py-3">{{ $site->status->label() }}</td>
+                                <td class="px-4 py-3">{{ $site->verification_status->label() }}</td>
+                                <td class="px-4 py-3">{{ $site->last_seen_at?->diffForHumans() ?? '—' }}</td>
+                                <td class="px-4 py-3">{{ $site->domains_count }}</td>
+                                <td class="px-4 py-3">
+                                    @if ($site->verification_status !== \App\Enums\Tenancy\TenantSiteVerificationStatus::Verified)
+                                        <flux:button wire:click="approveSite('{{ $site->uuid }}')" size="xs" variant="ghost">Approve</flux:button>
+                                    @endif
+                                    @if (! $site->is_default && $site->status !== \App\Enums\Tenancy\TenantSiteStatus::Suspended)
+                                        <flux:button wire:click="suspendSite('{{ $site->uuid }}')" size="xs" variant="danger">Suspend</flux:button>
+                                    @endif
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="7" class="px-4 py-8 text-center text-zinc-500">No sites for this tenant.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+
+            <div>
+                <flux:heading size="sm">Recent unauthorized / blocked domain attempts</flux:heading>
+                <div class="mt-3 overflow-x-auto rounded-lg border border-zinc-800">
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-zinc-900 text-left text-zinc-500">
+                            <tr><th class="px-4 py-3">When</th><th class="px-4 py-3">Domain</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Reason</th></tr>
+                        </thead>
+                        <tbody class="divide-y divide-zinc-800 text-zinc-200">
+                            @forelse ($accessLogs as $log)
+                                <tr>
+                                    <td class="px-4 py-3">{{ $log->created_at?->diffForHumans() }}</td>
+                                    <td class="px-4 py-3">{{ $log->normalized_domain ?? '—' }}</td>
+                                    <td class="px-4 py-3">{{ $log->action->label() }}</td>
+                                    <td class="px-4 py-3">{{ $log->reason ?? '—' }}</td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="4" class="px-4 py-8 text-center text-zinc-500">No blocked attempts logged.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
     @endif
 

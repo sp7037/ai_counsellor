@@ -8,6 +8,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Models\WidgetKey;
 use App\Services\Audit\AuditLogger;
+use App\Services\Tenancy\TenantSiteBackfillService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -15,12 +16,16 @@ class WidgetKeyService
 {
     public function __construct(
         private readonly AuditLogger $auditLogger,
+        private readonly TenantSiteBackfillService $siteBackfill,
     ) {}
 
-    public function create(Tenant $tenant, string $name, User $actor): WidgetKey
+    public function create(Tenant $tenant, string $name, User $actor, ?int $tenantSiteId = null): WidgetKey
     {
-        return DB::transaction(function () use ($tenant, $name, $actor): WidgetKey {
+        return DB::transaction(function () use ($tenant, $name, $actor, $tenantSiteId): WidgetKey {
+            $siteId = $tenantSiteId ?? $this->siteBackfill->ensureDefaultSite($tenant)->id;
+
             $key = $tenant->widgetKeys()->make([
+                'tenant_site_id' => $siteId,
                 'public_key' => $this->generatePublicKey(),
                 'name' => $name,
                 'status' => WidgetKeyStatus::Active->value,
@@ -53,6 +58,7 @@ class WidgetKeyService
             ]);
 
             $replacement = $key->tenant->widgetKeys()->make([
+                'tenant_site_id' => $key->tenant_site_id,
                 'public_key' => $this->generatePublicKey(),
                 'name' => $key->name,
                 'status' => WidgetKeyStatus::Active->value,

@@ -25,6 +25,7 @@ use App\Models\TenantDomain;
 use App\Models\TenantMembership;
 use App\Models\TenantMessagingIntegration;
 use App\Models\TenantNote;
+use App\Models\TenantSite;
 use App\Models\User;
 use App\Models\WidgetKey;
 use App\Policies\AiRunPolicy;
@@ -53,6 +54,7 @@ use App\Policies\TenantMembershipPolicy;
 use App\Policies\TenantMessagingIntegrationPolicy;
 use App\Policies\TenantNotePolicy;
 use App\Policies\TenantPolicy;
+use App\Policies\TenantSitePolicy;
 use App\Policies\TenantWidgetSettingsPolicy;
 use App\Policies\UserPolicy;
 use App\Policies\WidgetKeyPolicy;
@@ -69,6 +71,7 @@ class AuthServiceProvider extends ServiceProvider
         TenantNote::class => TenantNotePolicy::class,
         WidgetKey::class => WidgetKeyPolicy::class,
         TenantDomain::class => TenantDomainPolicy::class,
+        TenantSite::class => TenantSitePolicy::class,
         Conversation::class => ConversationPolicy::class,
         Service::class => ServicePolicy::class,
         Course::class => CoursePolicy::class,

@@ -61,4 +61,23 @@ class ConfigurationIsolationTest extends TestCase
 
         $this->assertFalse(Service::query()->where('name', 'Hidden')->exists());
     }
+
+    public function test_livewire_service_create_sets_tenant_id_without_preloaded_context(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember();
+
+        app(TenantContext::class)->clear();
+        $this->actingAs($user);
+
+        Volt::test('tenant.configuration.services', ['tenant' => $tenant])
+            ->set('name', 'Education Consultancy')
+            ->set('description', 'Many courses')
+            ->call('create')
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseHas('services', [
+            'tenant_id' => $tenant->id,
+            'name' => 'Education Consultancy',
+        ]);
+    }
 }

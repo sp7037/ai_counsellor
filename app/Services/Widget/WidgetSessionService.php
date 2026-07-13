@@ -29,8 +29,9 @@ class WidgetSessionService
         ?string $sourceUrl = null,
         ?string $locale = null,
         ?string $fingerprint = null,
+        ?int $tenantSiteId = null,
     ): array {
-        return DB::transaction(function () use ($tenant, $widgetKey, $originDomain, $sourceUrl, $locale, $fingerprint): array {
+        return DB::transaction(function () use ($tenant, $widgetKey, $originDomain, $sourceUrl, $locale, $fingerprint, $tenantSiteId): array {
             $this->tenantContext->setFromWidgetGateway($tenant);
             $this->tenantContext->enforceIsolation();
 
@@ -40,6 +41,7 @@ class WidgetSessionService
 
             $conversation = Conversation::query()->create([
                 'visitor_id' => $visitor->id,
+                'tenant_site_id' => $tenantSiteId ?? $widgetKey->tenant_site_id,
                 'channel' => ConversationChannel::Widget->value,
                 'status' => ConversationStatus::Open->value,
                 'source_url' => $sourceUrl,
@@ -52,6 +54,7 @@ class WidgetSessionService
 
             $session = WidgetSession::query()->create([
                 'tenant_id' => $tenant->id,
+                'tenant_site_id' => $tenantSiteId ?? $widgetKey->tenant_site_id,
                 'conversation_id' => $conversation->id,
                 'visitor_id' => $visitor->id,
                 'widget_key_id' => $widgetKey->id,

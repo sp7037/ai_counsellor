@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 #[Fillable([
-    'tenant_id', 'uuid', 'type', 'status', 'locale', 'title', 'draft_title', 'draft_body',
+    'tenant_id', 'tenant_site_id', 'uuid', 'type', 'status', 'locale', 'title', 'draft_title', 'draft_body',
     'current_version_id', 'service_id', 'course_id', 'institution_id', 'location_id',
     'published_at', 'archived_at', 'created_by', 'updated_by',
 ])]
@@ -47,6 +47,11 @@ class KnowledgeItem extends Model
     public function tenant(): BelongsTo
     {
         return $this->belongsTo(Tenant::class);
+    }
+
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(TenantSite::class, 'tenant_site_id');
     }
 
     public function currentVersion(): BelongsTo

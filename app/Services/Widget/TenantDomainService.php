@@ -8,6 +8,8 @@ use App\Models\Tenant;
 use App\Models\TenantDomain;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Tenancy\TenantSiteBackfillService;
+use App\Services\Tenancy\TenantSiteDomainService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -16,6 +18,8 @@ class TenantDomainService
     public function __construct(
         private readonly AuditLogger $auditLogger,
         private readonly OriginValidator $originValidator,
+        private readonly TenantSiteBackfillService $siteBackfill,
+        private readonly TenantSiteDomainService $siteDomains,
     ) {}
 
     public function add(Tenant $tenant, string $domain, User $actor): TenantDomain
@@ -56,6 +60,19 @@ class TenantDomainService
                 ['domain' => $normalized, 'status' => $record->status->value, 'auto_verified' => true],
                 $actor,
             );
+
+            $defaultSite = $this->siteBackfill->ensureDefaultSite($tenant);
+
+            try {
+                $siteDomain = $this->siteDomains->add($defaultSite, $normalized, $actor, primary: $defaultSite->primary_domain === null);
+                $this->siteDomains->verify($siteDomain, $actor);
+            } catch (\Throwable) {
+                $existing = $defaultSite->domains()->where('normalized_domain', $normalized)->first();
+
+                if ($existing !== null && ! $existing->isVerified()) {
+                    $this->siteDomains->verify($existing, $actor);
+                }
+            }
 
             return $record;
         });

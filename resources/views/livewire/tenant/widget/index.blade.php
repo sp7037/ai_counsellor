@@ -24,9 +24,13 @@ new #[Layout('components.layouts.tenant')] class extends Component
 
     public function with(): array
     {
+        $defaultSite = $this->tenant->sites()->where('is_default', true)->first();
+
         return [
-            'keys' => $this->tenant->widgetKeys()->latest()->get(),
+            'keys' => $this->tenant->widgetKeys()->with('site')->latest()->get(),
             'domains' => $this->tenant->domains()->latest()->get(),
+            'defaultSite' => $defaultSite,
+            'siteCount' => $this->tenant->sites()->count(),
             'embedBase' => url('/build'),
             'gatewayBase' => url('/widget/v1'),
         ];
@@ -112,6 +116,14 @@ new #[Layout('components.layouts.tenant')] class extends Component
 </x-slot:actions>
 
 <div class="grid gap-8">
+    @if ($defaultSite)
+        <div class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 text-sm text-zinc-400">
+            Showing widget setup for default site: <span class="text-white">{{ $defaultSite->name }}</span>.
+            @if ($siteCount > 1)
+                <a href="{{ route('tenant.configuration.sites.index', $tenant) }}" wire:navigate class="ml-1 text-sky-400 hover:underline">Manage all sites</a>
+            @endif
+        </div>
+    @endif
     <section class="grid gap-4 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
         <flux:heading size="md">Widget keys</flux:heading>
         @can('create', [App\Models\WidgetKey::class, $tenant])
@@ -125,7 +137,7 @@ new #[Layout('components.layouts.tenant')] class extends Component
                 <div class="rounded border border-zinc-800 p-3 text-sm">
                     <div class="font-medium text-white">{{ $key->name }}</div>
                     <div class="mt-1 font-mono text-xs text-zinc-400">{{ $key->public_key }}</div>
-                    <div class="mt-1 text-zinc-500">Status: {{ $key->status->label() }}</div>
+                    <div class="mt-1 text-zinc-500">Status: {{ $key->status->label() }}@if ($key->site) · Site: {{ $key->site->name }}@endif</div>
                     @if ($key->isActive())
                         <div class="mt-2 flex gap-2">
                             @can('rotate', $key)

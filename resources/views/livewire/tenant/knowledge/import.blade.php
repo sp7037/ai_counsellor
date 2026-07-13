@@ -13,7 +13,7 @@ use Livewire\Attributes\Layout;
 use Livewire\Features\SupportFileUploads\WithFileUploads;
 use Livewire\Volt\Component;
 
-new #[Layout('components.layouts.tenant')] class extends Component {
+new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
     use WithFileUploads;
 
     public Tenant $tenant;
@@ -143,9 +143,6 @@ new #[Layout('components.layouts.tenant')] class extends Component {
 }; ?>
 
 <x-slot:heading>Import knowledge</x-slot:heading>
-<x-slot:actions>
-    <flux:button href="{{ route('tenant.knowledge.index', $tenant) }}" wire:navigate variant="ghost" size="sm">Back</flux:button>
-</x-slot:actions>
 
 <div class="grid gap-6">
     @unless ($canImport)
@@ -185,7 +182,8 @@ new #[Layout('components.layouts.tenant')] class extends Component {
         </div>
 
         <div class="rounded-lg border border-zinc-800 bg-zinc-900 p-5">
-            <flux:heading size="sm">Sample templates</flux:heading>
+            <flux:heading size="sm">CSV format for FAQ import</flux:heading>
+            <p class="mt-2 text-sm text-zinc-400">Required columns: <code class="text-zinc-300">question, answer</code>. Optional: <code class="text-zinc-300">category, tags, status</code> (use <code class="text-zinc-300">published</code> so the AI can use items immediately).</p>
             <div class="mt-3 flex flex-wrap gap-2">
                 <flux:button href="{{ route('tenant.knowledge.import.template', [$tenant, 'faq']) }}" size="sm" variant="ghost">FAQ template</flux:button>
                 <flux:button href="{{ route('tenant.knowledge.import.template', [$tenant, 'course_info']) }}" size="sm" variant="ghost">Course template</flux:button>

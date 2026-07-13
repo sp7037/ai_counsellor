@@ -109,6 +109,7 @@ class TenantCatalogueService
             $this->assertUnderLimit($tenant, $modelClass);
 
             $payload = $this->normalizePayload($data);
+            $payload['tenant_id'] = $tenant->id;
             $payload['created_by'] = $actor->id;
             $payload['status'] = CatalogueStatus::Active->value;
 

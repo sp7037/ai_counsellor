@@ -80,10 +80,11 @@ class AiPromptSafetyTest extends TestCase
         $this->assertStringContainsString('Visitor context', $messages[2]->content);
 
         $knowledgeMessage = collect($messages)->first(
-            fn (AiMessage $message) => str_contains($message->content, 'Knowledge references')
+            fn (AiMessage $message) => str_contains($message->content, 'Knowledge-first rule')
+                || str_contains($message->content, 'Published knowledge references')
         );
         $this->assertNotNull($knowledgeMessage);
-        $this->assertStringContainsString('internal source labels', strtolower($knowledgeMessage->content));
+        $this->assertStringContainsString('info@irme.in', $knowledgeMessage->content);
         $this->assertStringContainsString('Malicious FAQ', $knowledgeMessage->content);
         $this->assertSame('user', $messages[array_key_last($messages)]->role);
         $this->assertStringNotContainsString('<script>', $messages[array_key_last($messages)]->content);
@@ -91,6 +92,34 @@ class AiPromptSafetyTest extends TestCase
         $roles = array_map(fn (AiMessage $message) => $message->role, $messages);
         $this->assertNotContains('developer', $roles);
         $this->assertStringNotContainsString('Draft secret', implode("\n", array_map(fn ($m) => $m->content, $messages)));
+    }
+
+    public function test_empty_knowledge_prompt_includes_contact_fallback(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(\App\Services\Tenancy\TenantContext::class)->resolveForUser($user, $tenant);
+        app(\App\Services\Tenancy\TenantContext::class)->enforceIsolation();
+
+        $conversation = Conversation::query()->firstOrFail();
+        $settings = TenantSettings::query()->first();
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+
+        $messages = app(AiPromptBuilder::class)->build(
+            $tenant,
+            $settings,
+            $conversation,
+            'I want an IRME franchise',
+            [],
+        );
+
+        $joined = implode("\n", array_map(fn (AiMessage $message) => $message->content, $messages));
+
+        $this->assertStringContainsString('info@irme.in', $joined);
+        $this->assertStringContainsString('7037444888', $joined);
+        $this->assertStringContainsString('https://irme.in/enquiry.php', $joined);
+        $this->assertStringContainsString('Knowledge-first rule', $joined);
     }
 
     public function test_system_fallback_messages_are_excluded_from_provider_history(): void

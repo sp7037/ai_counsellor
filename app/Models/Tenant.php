@@ -219,4 +219,14 @@ class Tenant extends Model
     {
         return $this->hasMany(TenantEntitlementOverride::class);
     }
+
+    public function sites(): HasMany
+    {
+        return $this->hasMany(TenantSite::class);
+    }
+
+    public function defaultSite(): HasOne
+    {
+        return $this->hasOne(TenantSite::class)->where('is_default', true);
+    }
 }

@@ -16,11 +16,16 @@ use App\Services\AI\AiConversationOrchestrator;
 use App\Services\AI\AiIdempotencyCoordinator;
 use App\Services\AI\ConversationContextBuilder;
 use App\Services\AI\CounsellingFlowHelper;
+use App\Services\AI\WidgetContactCaptureHelper;
+use App\Services\AI\WidgetInquiryRecommendationHelper;
+use App\Services\AI\WidgetKnowledgeFallbackHelper;
 use App\Services\Billing\EntitlementResolver;
 use App\Services\Billing\UsageTrackingService;
 use App\Services\Billing\WidgetEntitlementService;
+use App\Services\Widget\BrowserLocationResolver;
 use App\Services\Conversations\ConversationMessageService;
 use App\Services\Leads\ChatLeadExtractionService;
+use App\Services\Leads\LeadMetadataUpdateService;
 use App\Services\Leads\LeadNameGuard;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -40,8 +45,13 @@ class ConversationService
         private readonly ChatLeadExtractionService $leadExtraction,
         private readonly HandoffPromotionService $handoffPromotion,
         private readonly CounsellingFlowHelper $counsellingFlow,
+        private readonly WidgetContactCaptureHelper $contactCapture,
+        private readonly WidgetInquiryRecommendationHelper $inquiryRecommendation,
         private readonly ConversationContextBuilder $contextBuilder,
         private readonly LeadNameGuard $nameGuard,
+        private readonly BrowserLocationResolver $browserLocation,
+        private readonly LeadMetadataUpdateService $leadMetadataUpdate,
+        private readonly WidgetKnowledgeFallbackHelper $knowledgeFallback,
     ) {}
 
     public function addVisitorMessage(WidgetSession $session, string $body, ?string $requestId = null): array
@@ -84,6 +94,7 @@ class ConversationService
             $conversation->refresh()->loadMissing('lead');
             $context = $this->contextBuilder->build($conversation);
             $counsellingAssessment = $this->counsellingFlow->assess($conversation, $body, $context);
+            $contactCaptureAssessment = $this->contactCaptureAssessment($counsellingAssessment, $conversation, $context);
 
             return [
                 'visitor_message' => $resolved['visitor_message'],
@@ -95,7 +106,7 @@ class ConversationService
                     $resolved['replay']['reply'],
                     [],
                 )['prominent'],
-                'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $context),
+                'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $contactCaptureAssessment, $context),
             ];
         }
 
@@ -139,6 +150,13 @@ class ConversationService
 
         $context = $this->contextBuilder->build($conversation);
         $counsellingAssessment = $this->counsellingFlow->assess($conversation, $body, $context);
+        $contactCaptureAssessment = $this->contactCaptureAssessment($counsellingAssessment, $conversation, $context);
+        $inquiryRecommendationAssessment = $this->inquiryRecommendationAssessment(
+            $counsellingAssessment,
+            $contactCaptureAssessment,
+            $conversation,
+            $context,
+        );
 
         if ($this->handoffPromotion->isExplicitHumanRequest($body)) {
             if ($subscription !== null && $reserved) {
@@ -173,6 +191,8 @@ class ConversationService
             $session->tenant,
             $body,
             (int) config('ai.max_knowledge_items', 6),
+            $session->tenant_site_id,
+            $conversation,
         );
 
         $aiResult = $this->orchestrator->respond(
@@ -192,7 +212,7 @@ class ConversationService
             }
         }
 
-        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body): Message {
+        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body, $knowledge): Message {
             $conversation->update([
                 'last_message_at' => now(),
                 'last_visitor_message_at' => now(),
@@ -203,9 +223,15 @@ class ConversationService
                     return $aiResult['run']->message;
                 }
 
+                $content = $this->knowledgeFallback->enhanceReplyIfNeeded(
+                    $aiResult['content'],
+                    $knowledge,
+                    $body,
+                );
+
                 $finalized = app(AiIdempotencyCoordinator::class)->finalizeSuccess(
                     $aiResult['run'],
-                    $aiResult['content'],
+                    $content,
                 );
 
                 return $finalized['assistant'];
@@ -247,6 +273,18 @@ class ConversationService
                 ]);
             }
 
+            $knowledgeFallback = $this->buildKnowledgeFallbackReply($knowledge);
+
+            if ($knowledgeFallback !== null) {
+                return Message::query()->create([
+                    'tenant_id' => $session->tenant_id,
+                    'conversation_id' => $conversation->id,
+                    'role' => MessageRole::Assistant->value,
+                    'body' => $knowledgeFallback,
+                    'metadata' => ['type' => 'knowledge_fallback'],
+                ]);
+            }
+
             return Message::query()->create([
                 'tenant_id' => $session->tenant_id,
                 'conversation_id' => $conversation->id,
@@ -257,7 +295,17 @@ class ConversationService
         });
 
         $fieldKey = $this->counsellingFlow->fieldKeyFromLabel($counsellingAssessment['next_field'] ?? null);
-        $this->counsellingFlow->recordAskedField($conversation->fresh()->lead, $fieldKey);
+
+        if ($fieldKey !== null) {
+            $this->counsellingFlow->recordAskedField($conversation->fresh()->lead, $fieldKey);
+        } elseif ($contactCaptureAssessment['active'] ?? false) {
+            $this->contactCapture->recordAskedField(
+                $conversation->fresh()->lead,
+                $contactCaptureAssessment['next_field'] ?? null,
+            );
+        } elseif ($inquiryRecommendationAssessment['active'] ?? false) {
+            $this->inquiryRecommendation->recordRecommended($conversation->fresh()->lead);
+        }
 
         $handoff = $this->handoffPromotion->evaluate(
             $conversation->fresh(),
@@ -271,75 +319,157 @@ class ConversationService
             'reply' => $reply,
             'mode' => $conversation->fresh()->mode->value,
             'handoff_prominent' => $handoff['prominent'],
-            'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $context),
+            'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $contactCaptureAssessment, $context),
         ];
     }
 
     /**
      * @param  array<string, mixed>  $counsellingAssessment
      * @param  array<string, mixed>  $context
+     * @return array{active: bool, next_field: ?string, next_question: ?string}
      */
-    private function shouldOfferLocationChip(array $counsellingAssessment, array $context): bool
+    private function contactCaptureAssessment(array $counsellingAssessment, Conversation $conversation, array $context): array
     {
-        if (! ($counsellingAssessment['active'] ?? false)) {
-            return false;
+        if ($counsellingAssessment['active'] ?? false) {
+            return [
+                'active' => false,
+                'next_field' => null,
+                'next_question' => null,
+            ];
         }
 
+        return $this->contactCapture->assess($conversation, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $counsellingAssessment
+     * @param  array{active: bool, next_field: ?string, next_question: ?string}  $contactCaptureAssessment
+     * @param  array<string, mixed>  $context
+     * @return array{active: bool, url: ?string}
+     */
+    private function inquiryRecommendationAssessment(
+        array $counsellingAssessment,
+        array $contactCaptureAssessment,
+        Conversation $conversation,
+        array $context,
+    ): array {
+        if ($counsellingAssessment['active'] ?? false) {
+            return [
+                'active' => false,
+                'url' => null,
+            ];
+        }
+
+        if ($contactCaptureAssessment['active'] ?? false) {
+            return [
+                'active' => false,
+                'url' => null,
+            ];
+        }
+
+        return $this->inquiryRecommendation->assess($conversation, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $counsellingAssessment
+     * @param  array{active: bool, next_field: ?string, next_question: ?string}  $contactCaptureAssessment
+     * @param  array<string, mixed>  $context
+     */
+    private function shouldOfferLocationChip(array $counsellingAssessment, array $contactCaptureAssessment, array $context): bool
+    {
         if (! blank($context['city_state'] ?? null) || ! blank($context['location'] ?? null)) {
             return false;
         }
 
-        if (($counsellingAssessment['next_field'] ?? null) === 'student city/state') {
-            return true;
+        $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
+
+        if (isset($metadata['geo_latitude'], $metadata['geo_longitude']) || ! empty($metadata['location_consented'])) {
+            return false;
         }
 
-        $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
-        $askedFields = is_array($metadata['counselling_asked_fields'] ?? null)
-            ? $metadata['counselling_asked_fields']
-            : [];
+        if ($counsellingAssessment['active'] ?? false) {
+            if (($counsellingAssessment['next_field'] ?? null) === 'student city/state') {
+                return true;
+            }
 
-        return in_array('student_city_state', $askedFields, true);
+            $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
+            $askedFields = is_array($metadata['counselling_asked_fields'] ?? null)
+                ? $metadata['counselling_asked_fields']
+                : [];
+
+            return in_array('student_city_state', $askedFields, true);
+        }
+
+        return $this->contactCapture->shouldOfferLocationChip($contactCaptureAssessment);
     }
 
+    /**
+     * @return array{saved: bool, city: ?string, state: ?string, city_state: ?string}
+     */
     public function updateVisitorLocation(
         WidgetSession $session,
         string $city,
         ?string $state = null,
         ?float $latitude = null,
         ?float $longitude = null,
-    ): void {
+    ): array {
         $conversation = $session->conversation->fresh()->loadMissing('lead');
-        $lead = $conversation->lead;
+        $lead = $conversation->lead ?? $this->leadExtraction->ensureWidgetLead($session->tenant, $conversation);
 
         if ($lead === null) {
-            return;
+            return [
+                'saved' => false,
+                'city' => null,
+                'state' => null,
+                'city_state' => null,
+            ];
         }
-
-        $metadata = is_array($lead->metadata) ? $lead->metadata : [];
-        $cityState = trim($city.($state ? ', '.$state : ''));
-
-        if (blank($lead->location) && $city !== 'Nearby area') {
-            $lead->location = $city;
-        }
-
-        if (blank($lead->state) && filled($state)) {
-            $lead->state = $state;
-        }
-
-        if (blank($metadata['city_state'] ?? null) && $city !== 'Nearby area') {
-            $metadata['city_state'] = $cityState;
-        }
-
-        $metadata['location_source'] = 'browser_geolocation';
-        $metadata['location_consented'] = true;
 
         if ($latitude !== null && $longitude !== null) {
-            $metadata['geo_latitude'] = $latitude;
-            $metadata['geo_longitude'] = $longitude;
+            $resolved = $this->browserLocation->reverse($latitude, $longitude);
+
+            if ($resolved !== null) {
+                $city = $resolved['city'];
+                $state = $resolved['state'] ?? $state;
+            }
         }
 
-        $lead->metadata = $metadata;
-        $lead->save();
+        $city = trim($city);
+        $state = $state !== null ? trim($state) : null;
+
+        if ($city === '' || $city === 'Nearby area') {
+            return [
+                'saved' => false,
+                'city' => null,
+                'state' => null,
+                'city_state' => null,
+            ];
+        }
+
+        $cityState = trim($city.($state ? ', '.$state : ''));
+
+        $lead = $this->leadMetadataUpdate->mergeExtractedData($lead, [
+            'location' => $city,
+            'state' => $state,
+            'metadata' => array_filter([
+                'city_state' => $cityState,
+                'location_source' => 'browser_geolocation',
+                'location_consented' => true,
+                'geo_latitude' => $latitude,
+                'geo_longitude' => $longitude,
+            ], fn ($value) => $value !== null),
+        ], [
+            'overwrite_location' => true,
+            'append_contact_asked_field' => 'contact_city_state',
+            'enquiry_summary_append' => 'Location: '.$cityState,
+        ]);
+
+        return [
+            'saved' => true,
+            'city' => $city,
+            'state' => $state,
+            'city_state' => $cityState,
+        ];
     }
 
     public function submitOfflineIntake(
@@ -398,6 +528,27 @@ class ConversationService
         }
 
         return 'Our assistant is temporarily unavailable. Please try again shortly or contact our team.';
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $knowledge
+     */
+    private function buildKnowledgeFallbackReply(array $knowledge): ?string
+    {
+        if ($knowledge === []) {
+            return $this->knowledgeFallback->isEnabled()
+                ? $this->knowledgeFallback->reply()
+                : null;
+        }
+
+        $excerpt = trim((string) ($knowledge[0]['excerpt'] ?? ''));
+
+        if ($excerpt === '') {
+            return null;
+        }
+
+        return Str::limit($excerpt, (int) config('ai.max_output_chars', 3000), '')
+            .' Would you like to know anything else?';
     }
 
     private function contactDetailsSavedMessage(): string

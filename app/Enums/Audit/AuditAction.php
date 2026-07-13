@@ -24,6 +24,13 @@ enum AuditAction: string
     case TenantDomainCreated = 'tenant_domain.created';
     case TenantDomainVerified = 'tenant_domain.verified';
     case TenantDomainRemoved = 'tenant_domain.removed';
+    case TenantSiteCreated = 'tenant_site.created';
+    case TenantSiteUpdated = 'tenant_site.updated';
+    case TenantSiteVerified = 'tenant_site.verified';
+    case TenantSiteSuspended = 'tenant_site.suspended';
+    case TenantSiteArchived = 'tenant_site.archived';
+    case TenantSiteDomainAdded = 'tenant_site_domain.added';
+    case TenantSiteDomainVerified = 'tenant_site_domain.verified';
     case ConfigurationUpdated = 'configuration.updated';
     case BrandingUpdated = 'branding.updated';
     case LogoUpdated = 'logo.updated';
@@ -147,6 +154,13 @@ enum AuditAction: string
             self::TenantDomainCreated => 'Tenant domain created',
             self::TenantDomainVerified => 'Tenant domain verified',
             self::TenantDomainRemoved => 'Tenant domain removed',
+            self::TenantSiteCreated => 'Tenant site created',
+            self::TenantSiteUpdated => 'Tenant site updated',
+            self::TenantSiteVerified => 'Tenant site verified',
+            self::TenantSiteSuspended => 'Tenant site suspended',
+            self::TenantSiteArchived => 'Tenant site archived',
+            self::TenantSiteDomainAdded => 'Tenant site domain added',
+            self::TenantSiteDomainVerified => 'Tenant site domain verified',
             self::ConfigurationUpdated => 'Configuration updated',
             self::BrandingUpdated => 'Branding updated',
             self::LogoUpdated => 'Logo updated',

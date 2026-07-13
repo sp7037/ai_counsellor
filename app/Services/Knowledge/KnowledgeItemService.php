@@ -159,11 +159,40 @@ class KnowledgeItemService
     public function deleteItem(KnowledgeItem $item, User $actor): void
     {
         DB::transaction(function () use ($item, $actor): void {
+            $item = KnowledgeItem::query()->whereKey($item->id)->lockForUpdate()->firstOrFail();
             $snapshot = ['uuid' => $item->uuid, 'title' => $item->title, 'status' => $item->status->value];
             $tenantId = $item->tenant_id;
-            $item->delete();
+            $itemId = $item->id;
+
+            $item->update(['current_version_id' => null]);
+            KnowledgeVersion::query()->where('knowledge_item_id', $itemId)->delete();
+            KnowledgeItem::query()->whereKey($itemId)->delete();
 
             $this->auditLogger->log(AuditAction::KnowledgeDeleted, null, $tenantId, ['before' => $snapshot], $actor);
         });
+    }
+
+    /**
+     * @param  array<int, string>  $uuids
+     */
+    public function deleteItems(Tenant $tenant, array $uuids, User $actor): int
+    {
+        $deleted = 0;
+
+        foreach (array_values(array_unique($uuids)) as $uuid) {
+            $item = KnowledgeItem::query()
+                ->where('tenant_id', $tenant->id)
+                ->where('uuid', $uuid)
+                ->first();
+
+            if ($item === null) {
+                continue;
+            }
+
+            $this->deleteItem($item, $actor);
+            $deleted++;
+        }
+
+        return $deleted;
     }
 }

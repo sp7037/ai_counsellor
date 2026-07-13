@@ -8,7 +8,7 @@ return [
     'max_output_chars' => 3000,
     'max_history_messages' => 12,
     'max_knowledge_items' => 5,
-    'knowledge_excerpt_chars' => 280,
+    'knowledge_excerpt_chars' => 480,
     'recommended_counselling_output_tokens' => 320,
     'min_output_tokens' => 240,
     'counselling_max_words' => 120,

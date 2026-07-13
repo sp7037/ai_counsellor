@@ -232,8 +232,10 @@ class WidgetLauncherCardTest extends TestCase
 
         foreach ([
             'ac-widget-card',
-            'ac-widget-card-cta',
-            'ac_widget_card_dismiss_',
+            'ac-widget-card-inner',
+            'ac-widget-card-left',
+            'ac-card-border-flow',
+            'ac-cta-shine',
             'prefers-reduced-motion',
         ] as $marker) {
             $this->assertStringContainsString($marker, $js, "Missing marker in built widget bundle: {$marker}");

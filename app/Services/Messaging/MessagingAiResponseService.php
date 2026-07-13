@@ -69,6 +69,8 @@ class MessagingAiResponseService
             $tenant,
             $visitorBody,
             (int) config('ai.max_knowledge_items', 6),
+            $conversation->tenant_site_id,
+            $conversation,
         );
 
         $requestUuid = (string) Str::uuid();

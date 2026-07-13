@@ -13,6 +13,7 @@ class WidgetSession extends Model
     protected $fillable = [
         'uuid',
         'tenant_id',
+        'tenant_site_id',
         'conversation_id',
         'visitor_id',
         'widget_key_id',
@@ -63,5 +64,10 @@ class WidgetSession extends Model
     public function widgetKey(): BelongsTo
     {
         return $this->belongsTo(WidgetKey::class);
+    }
+
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(TenantSite::class, 'tenant_site_id');
     }
 }

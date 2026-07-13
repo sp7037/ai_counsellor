@@ -37,6 +37,9 @@ new #[Layout('components.layouts.tenant')] class extends Component {
     #[Url]
     public string $visibility = '';
 
+    #[Url]
+    public string $tenant_site_id = '';
+
     public function mount(Tenant $tenant): void
     {
         $this->authorize('viewAny', [Lead::class, $tenant]);
@@ -49,6 +52,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
             'search' => $this->search ?: null,
             'stage' => $this->stage ?: null,
             'assigned_to' => $this->assigned_to ?: null,
+            'tenant_site_id' => $this->tenant_site_id ?: null,
             'follow_up_due' => $this->task_filter === 'overdue' ? true : null,
             'deleted_only' => $this->visibility === 'deleted' ? true : null,
         ]);
@@ -70,6 +74,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
             'latestTasks' => $latestTasks,
             'metrics' => array_merge($directory->tenantMetrics($this->tenant), $tasks->tenantCounts($this->tenant)),
             'counsellors' => TenantMembership::query()->with('user')->where('tenant_id', $this->tenant->id)->where('role', TenantRole::Staff->value)->where('status', 'active')->get(),
+            'sites' => $this->tenant->sites()->orderByDesc('is_default')->orderBy('name')->get(['id', 'uuid', 'name', 'is_default']),
         ];
     }
 
@@ -114,6 +119,14 @@ new #[Layout('components.layouts.tenant')] class extends Component {
                 <option value="{{ $membership->user_id }}">{{ $membership->user->name }}</option>
             @endforeach
         </flux:select>
+        @if ($sites->count() > 1)
+            <flux:select wire:model.live="tenant_site_id" class="sm:max-w-xs">
+                <option value="">All sites</option>
+                @foreach ($sites as $site)
+                    <option value="{{ $site->id }}">{{ $site->name }}</option>
+                @endforeach
+            </flux:select>
+        @endif
         <flux:select wire:model.live="task_filter" class="sm:max-w-xs">
             <option value="">All follow-ups</option>
             <option value="overdue">Overdue follow-ups</option>
@@ -137,7 +150,7 @@ new #[Layout('components.layouts.tenant')] class extends Component {
                             $contactLabel = $lead->contactLabel();
                             $secondaryContact = $lead->mobile ?? $lead->email;
                         @endphp
-                        <td class="px-4 py-3">{{ $contactLabel }}@if($secondaryContact && $contactLabel !== $secondaryContact)<br><span class="text-zinc-500">{{ $secondaryContact }}</span>@endif</td>
+                        <td class="px-4 py-3">{{ $contactLabel }}@if($secondaryContact && $contactLabel !== $secondaryContact)<br><span class="text-zinc-500">{{ $secondaryContact }}</span>@endif@if($lead->locationLabel())<br><span class="text-zinc-500">{{ $lead->locationLabel() }}</span>@endif</td>
                         <td class="px-4 py-3">{{ $lead->stage->label() }}</td>
                         <td class="px-4 py-3">{{ $lead->assignee?->name ?? '—' }}</td>
                         <td class="px-4 py-3">

@@ -8,7 +8,7 @@ use App\Services\Knowledge\KnowledgeFeeService;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
 
-new #[Layout('components.layouts.tenant')] class extends Component {
+new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
     public Tenant $tenant;
 
     public string $label = '';
@@ -73,9 +73,6 @@ new #[Layout('components.layouts.tenant')] class extends Component {
 }; ?>
 
 <x-slot:heading>Fees</x-slot:heading>
-<x-slot:actions>
-    <flux:button href="{{ route('tenant.knowledge.index', $tenant) }}" wire:navigate variant="ghost" size="sm">Back</flux:button>
-</x-slot:actions>
 
 <div class="grid gap-6">
     @can('create', [App\Models\KnowledgeFee::class, $tenant])

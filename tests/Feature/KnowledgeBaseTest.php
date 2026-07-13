@@ -240,6 +240,30 @@ class KnowledgeBaseTest extends TestCase
         $this->assertDatabaseMissing('knowledge_items', ['id' => $item->id]);
     }
 
+    public function test_admin_can_delete_published_knowledge_item_with_versions(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember(role: TenantRole::Admin);
+        $this->actingAs($user);
+        $this->withTenantContext($user, $tenant);
+
+        $service = app(KnowledgeItemService::class);
+        $item = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'Published delete me',
+            'body' => 'Versioned content',
+        ], $user);
+        $service->publish($item, $user);
+
+        app(TenantContext::class)->clear();
+
+        Volt::test('tenant.knowledge.items', ['tenant' => $tenant])
+            ->call('deleteItem', $item->uuid)
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseMissing('knowledge_items', ['id' => $item->id]);
+        $this->assertDatabaseMissing('knowledge_versions', ['knowledge_item_id' => $item->id]);
+    }
+
     public function test_knowledge_items_list_is_searchable_and_tenant_scoped(): void
     {
         ['tenant' => $tenantA, 'user' => $userA] = $this->createTenantWithMember(role: TenantRole::Admin);
@@ -436,6 +460,543 @@ class KnowledgeBaseTest extends TestCase
         $this->assertCount(1, $response->json('results'));
         $this->assertSame('Published visa FAQ', $response->json('results.0.title'));
         $this->assertStringNotContainsString('storage_path', (string) json_encode($response->json()));
+    }
+
+    public function test_published_knowledge_matches_partial_fee_questions(): void
+    {
+        ['tenant' => $tenant, 'user' => $user, 'key' => $key] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+        $item = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is CMS ED course Fee',
+            'body' => 'CMS ED course fee is 21500 from IRME Institute.',
+        ], $user);
+        $service->publish($item, $user);
+        app(TenantContext::class)->clear();
+
+        $token = $this->postJson('/widget/v1/session', [
+            'widget_key' => $key->public_key,
+        ], [
+            'Origin' => 'http://127.0.0.1:8000',
+        ])->json('session_token');
+
+        foreach ([
+            'what is CMS ED fee',
+            'What is CMS ED course Fee or CMS ED course fee',
+            '21500',
+        ] as $query) {
+            $response = $this->getJson('/widget/v1/knowledge/search?q='.urlencode($query), [
+                'Origin' => 'http://127.0.0.1:8000',
+                'Authorization' => 'Bearer '.$token,
+            ])->assertOk();
+
+            $this->assertNotEmpty(
+                $response->json('results'),
+                "Expected FAQ match for query: {$query}",
+            );
+        }
+    }
+
+    public function test_follow_up_duration_question_finds_related_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+        $feeItem = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is CMS ED course Fee',
+            'body' => 'CMS ED course fee is 21500 from IRME Institute.',
+        ], $user);
+        $service->publish($feeItem, $user);
+
+        $durationItem = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'Duration of CMS ED course',
+            'body' => 'CMS ED course duration is 18 months at IRME Institute.',
+        ], $user);
+        $service->publish($durationItem, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'visitor',
+            'body' => 'What is CMS ED course Fee',
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => 'CMS ED course fee is 21500. Would you like more details on the CMS ED programme, such as duration or eligibility?',
+        ]);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes, duration?', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('Duration', (string) collect($results)->pluck('title')->first());
+    }
+
+    public function test_bare_yes_after_eligibility_offer_finds_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+        $item = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'CMS ED eligibility criteria',
+            'body' => 'Minimum 10+2 pass with science subjects is required for CMS ED at IRME Institute.',
+        ], $user);
+        $service->publish($item, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => 'Would you like to know the eligibility criteria for the CMS ED course?',
+        ]);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('eligibility', strtolower((string) collect($results)->pluck('title')->first()));
+    }
+
+    public function test_bare_yes_after_documents_offer_finds_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+        $item = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents we upon course completion?',
+            'body' => 'You will get Marksheet, completion diploma certificate, NOC for practice, and IRME Council membership.',
+        ], $user);
+        $service->publish($item, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => 'Would you like information on the documents you receive upon course completion instead?',
+        ]);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('documents', strtolower((string) collect($results)->pluck('title')->first()));
+    }
+
+    public function test_bare_yes_after_documents_or_payment_offer_finds_both_faqs(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $documents = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents are required for CMS ED course admission?',
+            'body' => 'For CMS ED admission you need: Aadhaar card, Class 10 marksheet, passport-size photo, mobile number, and email address.',
+        ], $user);
+        $service->publish($documents, $user);
+
+        $payment = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'How do I pay the IRME registration fee of INR 199?',
+            'body' => 'Pay INR 199 online at https://irme.in/students.php through the secure online payment gateway.',
+        ], $user);
+        $service->publish($payment, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'visitor',
+            'body' => 'What is CMS ED course fee?',
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => "The CMS ED course fee is INR 21,500.\n\nWould you like to know the documents required for registration or the payment method for the fee?",
+        ]);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+
+        $titles = collect($results)->pluck('title')->map(fn ($title) => strtolower((string) $title));
+
+        $this->assertTrue(
+            $titles->contains(fn (string $title) => str_contains($title, 'document')),
+            'Expected a documents FAQ in affirmation search results.',
+        );
+        $this->assertTrue(
+            $titles->contains(fn (string $title) => str_contains($title, 'pay') || str_contains($title, 'payment')),
+            'Expected a payment FAQ in affirmation search results.',
+        );
+    }
+
+    public function test_bare_yes_after_cms_ed_syllabus_offer_finds_cms_ed_syllabus_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+        app(\App\Services\Tenancy\TenantContext::class)->resolveForUser($user, $tenant);
+        app(\App\Services\Tenancy\TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $bnys = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the BNYS syllabus at IRME Institute?',
+            'body' => 'Download the official BNYS syllabus PDF: https://irme.in/documents/Syllabus_BNYS.pdf',
+        ], $user);
+        $service->publish($bnys, $user);
+
+        $cmsEd = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the CMS ED syllabus at IRME Institute?',
+            'body' => 'Download the official CMS ED syllabus PDF: https://irme.in/documents/Syllabus_CMSED.pdf For full programme brochure see https://irme.in/documents/IRME_CMS_ED_Details.pdf',
+        ], $user);
+        $service->publish($cmsEd, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'visitor',
+            'body' => 'BNYS syllabus',
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => "The BNYS syllabus PDF is available directly from IRME Institute.\n\nWould you like me to share the CMS ED syllabus link as well?",
+        ]);
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('CMS ED', (string) collect($results)->pluck('title')->first());
+        $this->assertStringContainsString('Syllabus_CMSED.pdf', (string) collect($results)->pluck('excerpt')->first());
+    }
+
+    public function test_bare_yes_after_cms_ed_admission_documents_offer_finds_documents_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+        app(\App\Services\Tenancy\TenantContext::class)->resolveForUser($user, $tenant);
+        app(\App\Services\Tenancy\TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $documents = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents are required for CMS ED course admission?',
+            'body' => 'For CMS ED admission at IRME Institute you need: Aadhaar card, Class 10 marksheet, passport-size photo, mobile number, and email address.',
+        ], $user);
+        $service->publish($documents, $user);
+
+        $completion = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents are provided after CMS ED course completion?',
+            'body' => 'After CMS ED course completion you receive marksheet, diploma certificate, and NOC for practice.',
+        ], $user);
+        $service->publish($completion, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => "The programme is conducted directly by IRME Institute or through a UGC-approved partner university.\n\nWould you like to know the full list of documents needed for CMS ED admission?",
+        ]);
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('required', strtolower((string) collect($results)->pluck('title')->first()));
+        $this->assertStringContainsString('admission', strtolower((string) collect($results)->pluck('title')->first()));
+        $this->assertStringNotContainsString('completion', strtolower((string) collect($results)->pluck('title')->first()));
+    }
+
+    public function test_bare_yes_after_eligibility_or_fee_offer_finds_both_without_extra_items(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+        app(\App\Services\Tenancy\TenantContext::class)->resolveForUser($user, $tenant);
+        app(\App\Services\Tenancy\TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $eligibility = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the eligibility for CMS ED course at IRME Institute?',
+            'body' => 'Minimum eligibility for CMS ED is Class 10 pass with basic English understanding.',
+        ], $user);
+        $service->publish($eligibility, $user);
+
+        $fee = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the CMS ED course fee at IRME Institute?',
+            'body' => 'The CMS ED course fee at IRME Institute is INR 21,500. UGC partner university diploma fee is INR 70,000.',
+        ], $user);
+        $service->publish($fee, $user);
+
+        $registration = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'How do I pay the IRME registration fee of INR 199?',
+            'body' => 'Pay INR 199 online at https://irme.in/students.php.',
+        ], $user);
+        $service->publish($registration, $user);
+
+        $conversation = \App\Models\Conversation::query()->create([
+            'tenant_id' => $tenant->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ]);
+
+        \App\Models\Message::query()->create([
+            'tenant_id' => $tenant->id,
+            'conversation_id' => $conversation->id,
+            'role' => 'assistant',
+            'body' => 'Would you like to know the eligibility criteria for CMS ED or the course fee structure?',
+        ]);
+
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'yes', 5, null, $conversation);
+
+        $this->assertCount(2, $results);
+
+        $titles = collect($results)->pluck('title')->map(fn ($title) => strtolower((string) $title));
+
+        $this->assertTrue($titles->contains(fn (string $title) => str_contains($title, 'eligibility')));
+        $this->assertTrue($titles->contains(fn (string $title) => str_contains($title, 'fee')));
+        $this->assertFalse($titles->contains(fn (string $title) => str_contains($title, 'registration')));
+    }
+
+    public function test_course_details_query_prefers_details_faq_over_completion_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $details = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'I want more details of CMS ED coure',
+            'body' => 'Visit https://irme.in/documents/IRME_CMS_ED_Details.pdf for CMS ED course details.'."\n\n".'Category: CMS ED FAQ',
+        ], $user);
+        $service->publish($details, $user);
+
+        $completion = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents we upon course completion?',
+            'body' => 'You will get Marksheet, completion diploma certificate, and NOC for practice.'."\n\n".'Category: CMS ED FAQ',
+        ], $user);
+        $service->publish($completion, $user);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'cms ed course details', 3);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('IRME_CMS_ED_Details.pdf', (string) ($results[0]['excerpt'] ?? ''));
+    }
+
+    public function test_brochure_typo_query_finds_brochure_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $brochure = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What are the CMS ED course details and brochure?',
+            'body' => 'Download the official brochure PDF: https://irme.in/documents/IRME_CMS_ED_Details.pdf'."\n\n".'Category: CMS ED FAQ',
+        ], $user);
+        $service->publish($brochure, $user);
+
+        $completion = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What documents we upon course completion?',
+            'body' => 'You will get Marksheet, completion diploma certificate, and NOC for practice.'."\n\n".'Category: CMS ED FAQ',
+        ], $user);
+        $service->publish($completion, $user);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'cms ed course broucher?', 3);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('IRME_CMS_ED_Details.pdf', (string) ($results[0]['excerpt'] ?? ''));
+    }
+
+    public function test_brochure_download_link_query_finds_brochure_faq(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $brochure = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What are the CMS ED course details and brochure?',
+            'body' => 'Download the official brochure PDF: https://irme.in/documents/IRME_CMS_ED_Details.pdf'."\n\n".'Category: CMS ED FAQ',
+        ], $user);
+        $service->publish($brochure, $user);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished(
+                $tenant,
+                'What are the CMS ED course details and brochure? can you give me the download link of brochure',
+                3,
+            );
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('IRME_CMS_ED_Details.pdf', (string) ($results[0]['excerpt'] ?? ''));
+    }
+
+    public function test_partner_university_fee_query_finds_fee_and_affiliation_faqs(): void
+    {
+        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+
+        app(TenantContext::class)->clear();
+        app(TenantContext::class)->resolveForUser($user, $tenant);
+        app(TenantContext::class)->enforceIsolation();
+
+        $service = app(KnowledgeItemService::class);
+
+        $fee = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the CMS ED course fee at IRME Institute?',
+            'body' => 'The CMS ED course fee at IRME Institute is INR 21,500. If a candidate wants a CMS diploma from a UGC-approved university partner, the fee is INR 70,000.',
+        ], $user);
+        $service->publish($fee, $user);
+
+        $university = $service->createDraft($tenant, [
+            'type' => 'faq',
+            'title' => 'What is the university name for CMS ED?',
+            'body' => 'CMS ED at IRME Institute is offered in association with Asian International University, Sikkim Skill University, and MIT University Sikkim.',
+        ], $user);
+        $service->publish($university, $user);
+
+        app(TenantContext::class)->clear();
+
+        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
+            ->searchPublished($tenant, 'cms ed fee from asian international university?', 5);
+
+        $this->assertNotEmpty($results);
+        $this->assertStringContainsString('70,000', (string) ($results[0]['excerpt'] ?? ''));
+        $this->assertTrue(
+            collect($results)->contains(fn (array $row): bool => str_contains((string) ($row['excerpt'] ?? ''), 'Asian International')),
+        );
     }
 
     public function test_document_upload_rejects_invalid_mime(): void

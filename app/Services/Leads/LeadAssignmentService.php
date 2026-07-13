@@ -14,6 +14,7 @@ use App\Models\Tenant;
 use App\Models\TenantMembership;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Tenancy\TenantSiteCounsellorService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -22,11 +23,13 @@ class LeadAssignmentService
     public function __construct(
         private readonly LeadActivityLogger $activity,
         private readonly AuditLogger $audit,
+        private readonly TenantSiteCounsellorService $siteCounsellors,
     ) {}
 
     public function assign(Lead $lead, User $counsellor, User $actor, ?string $note = null): Lead
     {
         $this->assertActiveCounsellor($lead->tenant, $counsellor);
+        $this->siteCounsellors->assertCounsellorEligibleForLead($lead, $counsellor);
 
         return DB::transaction(function () use ($lead, $counsellor, $actor, $note): Lead {
             $previousAssignee = $lead->assigned_to;
@@ -81,7 +84,7 @@ class LeadAssignmentService
                 'lead_id' => $lead->id,
                 'type' => $type->value,
                 'title' => $previousAssignee === null ? 'New lead assigned' : 'Lead reassigned to you',
-                'body' => $lead->full_name.' ('.$lead->public_reference.')',
+                'body' => $this->notificationBody($lead),
             ]);
 
             return $lead->fresh();
@@ -102,5 +105,14 @@ class LeadAssignmentService
                 'assigned_to' => 'Lead can only be assigned to an active counsellor.',
             ]);
         }
+    }
+
+    private function notificationBody(Lead $lead): string
+    {
+        $lead->loadMissing('site');
+        $siteLabel = $lead->site?->name;
+        $base = $lead->full_name.' ('.$lead->public_reference.')';
+
+        return $siteLabel ? "{$base} — {$siteLabel}" : $base;
     }
 }

@@ -6,6 +6,7 @@ use App\Enums\Conversations\ConversationMode;
 use App\Models\Conversation;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\Tenancy\TenantSiteCounsellorService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -13,6 +14,7 @@ class ConversationDirectoryService
 {
     public function __construct(
         private readonly ConversationAccessService $access,
+        private readonly TenantSiteCounsellorService $siteCounsellors,
     ) {}
 
     public function paginateForCounsellor(
@@ -22,7 +24,7 @@ class ConversationDirectoryService
         int $perPage = 15,
     ): LengthAwarePaginator {
         $query = $this->baseQuery($tenant)
-            ->with(['lead:id,public_reference,full_name,service_interest,stage,priority,assigned_to', 'humanOwner:id,name', 'visitor:id,uuid'])
+            ->with(['lead:id,public_reference,full_name,service_interest,stage,priority,assigned_to', 'humanOwner:id,name', 'visitor:id,uuid', 'site:id,name'])
             ->where(function (Builder $builder) use ($counsellor): void {
                 $builder->where('human_owner_id', $counsellor->id)
                     ->orWhere(function (Builder $waiting) use ($counsellor): void {
@@ -38,6 +40,12 @@ class ConversationDirectoryService
                     });
             });
 
+        $assignedSiteIds = $this->siteCounsellors->assignedSiteIdsForCounsellor($tenant, $counsellor);
+
+        if ($this->siteCounsellors->tenantUsesSiteCounsellorScoping($tenant) && $assignedSiteIds->isNotEmpty()) {
+            $query->whereIn('tenant_site_id', $assignedSiteIds);
+        }
+
         return $this->applyFilters($query, $filters)->paginate($perPage);
     }
 
@@ -47,7 +55,7 @@ class ConversationDirectoryService
         int $perPage = 15,
     ): LengthAwarePaginator {
         $query = $this->baseQuery($tenant)
-            ->with(['lead:id,public_reference,full_name,service_interest,stage,priority,assigned_to', 'humanOwner:id,name', 'visitor:id,uuid', 'targetCounsellor:id,name']);
+            ->with(['lead:id,public_reference,full_name,service_interest,stage,priority,assigned_to', 'humanOwner:id,name', 'visitor:id,uuid', 'targetCounsellor:id,name', 'site:id,name']);
 
         return $this->applyFilters($query, $filters)->paginate($perPage);
     }
@@ -118,6 +126,10 @@ class ConversationDirectoryService
                 $builder->where('human_owner_id', $filters['counsellor_id'])
                     ->orWhere('target_counsellor_id', $filters['counsellor_id']);
             });
+        }
+
+        if (! empty($filters['tenant_site_id'])) {
+            $query->where('tenant_site_id', $filters['tenant_site_id']);
         }
 
         return $query;

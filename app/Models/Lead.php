@@ -19,6 +19,7 @@ use Illuminate\Support\Str;
     'uuid',
     'public_reference',
     'tenant_id',
+    'tenant_site_id',
     'conversation_id',
     'source',
     'source_reference',
@@ -114,6 +115,11 @@ class Lead extends Model
         return $this->belongsTo(Tenant::class);
     }
 
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(TenantSite::class, 'tenant_site_id');
+    }
+
     public function assignments(): HasMany
     {
         return $this->hasMany(LeadAssignment::class);
@@ -147,5 +153,22 @@ class Lead extends Model
     public function contactLabel(): string
     {
         return app(LeadNameGuard::class)->contactLabel($this->full_name, $this->mobile, $this->email);
+    }
+
+    public function locationLabel(): ?string
+    {
+        $metadata = is_array($this->metadata) ? $this->metadata : [];
+        $cityState = trim((string) ($metadata['city_state'] ?? ''));
+
+        if ($cityState !== '' && $cityState !== 'Nearby area') {
+            return $cityState;
+        }
+
+        $parts = array_values(array_filter([
+            filled($this->location) && $this->location !== 'Nearby area' ? trim((string) $this->location) : null,
+            filled($this->state) ? trim((string) $this->state) : null,
+        ]));
+
+        return $parts !== [] ? implode(', ', $parts) : null;
     }
 }

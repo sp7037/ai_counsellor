@@ -96,6 +96,7 @@ class LeadCreationService
 
             $lead = new Lead([
                 'tenant_id' => $tenant->id,
+                'tenant_site_id' => $conversation?->tenant_site_id ?? ($input['tenant_site_id'] ?? null),
                 'conversation_id' => $input['conversation_id'] ?? null,
                 'source' => $source,
                 'source_reference' => $sourceReference,

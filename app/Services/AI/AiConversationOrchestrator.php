@@ -15,7 +15,6 @@ use App\Models\AiRun;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Tenant;
-use App\Models\TenantSettings;
 
 class AiConversationOrchestrator
 {
@@ -87,7 +86,7 @@ class AiConversationOrchestrator
         /** @var AiRun $run */
         $run = $claim['run'];
 
-        $settings = TenantSettings::query()->first();
+        $settings = $tenant->settings;
         $messages = $this->promptBuilder->build($tenant, $settings, $conversation, $visitorMessage, $knowledge);
 
         $request = new AiRequest(
