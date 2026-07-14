@@ -114,6 +114,7 @@ class BillingService
                 $lockedOrder->plan,
                 $lockedOrder,
                 $actor,
+                $payment,
             );
 
             $notificationKey = 'payment:'.$lockedOrder->uuid.':success';

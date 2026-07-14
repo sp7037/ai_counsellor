@@ -16,6 +16,10 @@ enum SubscriptionEventType: string
     case Cancelled = 'cancelled';
     case Restored = 'restored';
     case PlanChanged = 'plan_changed';
+    case Renewed = 'renewed';
+    case ComplimentaryGranted = 'complimentary_granted';
+    case OfflinePaymentRecorded = 'offline_payment_recorded';
+    case AdminCorrected = 'admin_corrected';
     case PaymentRenewed = 'payment_renewed';
     case OverrideApplied = 'override_applied';
     case OverrideRemoved = 'override_removed';
@@ -35,6 +39,10 @@ enum SubscriptionEventType: string
             self::Cancelled => 'Subscription cancelled',
             self::Restored => 'Subscription restored',
             self::PlanChanged => 'Plan changed',
+            self::Renewed => 'Subscription renewed',
+            self::ComplimentaryGranted => 'Complimentary access granted',
+            self::OfflinePaymentRecorded => 'Offline payment recorded',
+            self::AdminCorrected => 'Administrative correction applied',
             self::PaymentRenewed => 'Subscription renewed via payment',
             self::OverrideApplied => 'Entitlement override applied',
             self::OverrideRemoved => 'Entitlement override removed',

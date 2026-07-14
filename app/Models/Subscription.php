@@ -81,6 +81,16 @@ class Subscription extends Model
         return $this->hasMany(SubscriptionEvent::class);
     }
 
+    public function periods(): HasMany
+    {
+        return $this->hasMany(SubscriptionPeriod::class);
+    }
+
+    public function offlinePayments(): HasMany
+    {
+        return $this->hasMany(OfflinePayment::class);
+    }
+
     public function effectiveStatus(?Carbon $at = null): SubscriptionStatus
     {
         $at ??= now();

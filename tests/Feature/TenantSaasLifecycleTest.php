@@ -186,10 +186,10 @@ class TenantSaasLifecycleTest extends TestCase
         $this->actingAs($admin);
 
         Volt::test('platform.plan-change-requests.index')
-            ->call('approve', $request->id)
+            ->call('approvePaymentRequired', $request->id)
             ->assertHasNoErrors();
 
-        $this->assertSame(PlanChangeRequestStatus::Approved, $request->fresh()->status);
+        $this->assertSame(PlanChangeRequestStatus::PaymentRequired, $request->fresh()->status);
         $this->assertDatabaseHas('audit_logs', ['action' => AuditAction::PlanChangeApproved->value]);
     }
 

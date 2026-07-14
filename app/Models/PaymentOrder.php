@@ -102,6 +102,11 @@ class PaymentOrder extends Model
         return $this->hasMany(PaymentEvent::class);
     }
 
+    public function subscriptionPeriods(): HasMany
+    {
+        return $this->hasMany(SubscriptionPeriod::class);
+    }
+
     public function successfulPayment(): HasOne
     {
         return $this->hasOne(Payment::class)->where('status', 'captured');

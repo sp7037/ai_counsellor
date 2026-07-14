@@ -8,6 +8,9 @@ enum SubscriptionSource: string
     case Trial = 'trial';
     case Platform = 'platform';
     case Payment = 'payment';
+    case Complimentary = 'complimentary';
+    case OfflinePayment = 'offline_payment';
+    case AdminCorrection = 'admin_correction';
 
     public function label(): string
     {
@@ -16,6 +19,9 @@ enum SubscriptionSource: string
             self::Trial => 'Trial',
             self::Platform => 'Platform',
             self::Payment => 'Payment',
+            self::Complimentary => 'Complimentary',
+            self::OfflinePayment => 'Offline payment',
+            self::AdminCorrection => 'Administrative correction',
         };
     }
 }

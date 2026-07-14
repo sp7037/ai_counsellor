@@ -70,6 +70,11 @@ class Payment extends Model
         return $this->hasMany(PaymentEvent::class);
     }
 
+    public function subscriptionPeriods(): HasMany
+    {
+        return $this->hasMany(SubscriptionPeriod::class);
+    }
+
     public function getRouteKeyName(): string
     {
         return 'uuid';

@@ -92,6 +92,11 @@ class Plan extends Model
         return $this->hasMany(Subscription::class);
     }
 
+    public function subscriptionPeriods(): HasMany
+    {
+        return $this->hasMany(SubscriptionPeriod::class);
+    }
+
     public function createdBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

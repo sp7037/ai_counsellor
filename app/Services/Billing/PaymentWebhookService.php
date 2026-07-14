@@ -101,7 +101,7 @@ class PaymentWebhookService
     {
         $eventType = (string) ($payload['event'] ?? '');
 
-        if (! in_array($eventType, ['payment.captured', 'order.paid'], true)) {
+        if (! in_array($eventType, ['payment.captured', 'order.paid', 'payment.failed'], true)) {
             return ['handled' => false, 'reason' => 'unsupported_event'];
         }
 
@@ -150,6 +150,11 @@ class PaymentWebhookService
                     'failed_at' => now(),
                 ]);
             }
+
+            $this->events->record($order, PaymentEventType::PaymentFailed, 'webhook', [
+                'provider_payment_id' => $providerPaymentId,
+                'webhook_event_id' => $webhookEvent->uuid,
+            ]);
 
             return ['handled' => true, 'action' => 'failed_recorded'];
         }

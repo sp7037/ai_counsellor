@@ -177,7 +177,7 @@ class SubscriptionEnforcementTest extends TestCase
     public function test_subscription_lifecycle_records_events_and_audit(): void
     {
         $setup = $this->createTenantWithMember(withSubscription: false);
-        $plan = Plan::query()->where('code', 'trial')->firstOrFail();
+        $plan = Plan::query()->where('code', 'professional')->firstOrFail();
         $lifecycle = app(SubscriptionLifecycleService::class);
 
         $subscription = $lifecycle->startTrial($setup['tenant'], $plan, $setup['user'], 7, 'trial test');

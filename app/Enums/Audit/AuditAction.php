@@ -118,6 +118,10 @@ enum AuditAction: string
     case SubscriptionCancelled = 'subscription.cancelled';
     case SubscriptionRestored = 'subscription.restored';
     case SubscriptionPlanChanged = 'subscription.plan_changed';
+    case SubscriptionRenewed = 'subscription.renewed';
+    case SubscriptionComplimentaryGranted = 'subscription.complimentary_granted';
+    case SubscriptionOfflinePaymentRecorded = 'subscription.offline_payment_recorded';
+    case SubscriptionAdminCorrected = 'subscription.admin_corrected';
     case PlanChangeRequested = 'plan_change.requested';
     case PlanChangeApproved = 'plan_change.approved';
     case PlanChangeRejected = 'plan_change.rejected';
@@ -248,6 +252,10 @@ enum AuditAction: string
             self::SubscriptionCancelled => 'Subscription cancelled',
             self::SubscriptionRestored => 'Subscription restored',
             self::SubscriptionPlanChanged => 'Subscription plan changed',
+            self::SubscriptionRenewed => 'Subscription renewed',
+            self::SubscriptionComplimentaryGranted => 'Subscription complimentary access granted',
+            self::SubscriptionOfflinePaymentRecorded => 'Subscription offline payment recorded',
+            self::SubscriptionAdminCorrected => 'Subscription administrative correction applied',
             self::PlanChangeRequested => 'Plan change requested',
             self::PlanChangeApproved => 'Plan change approved',
             self::PlanChangeRejected => 'Plan change rejected',

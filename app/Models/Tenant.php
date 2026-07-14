@@ -215,6 +215,16 @@ class Tenant extends Model
         return $this->hasOne(Subscription::class);
     }
 
+    public function subscriptionPeriods(): HasMany
+    {
+        return $this->hasMany(SubscriptionPeriod::class);
+    }
+
+    public function offlinePayments(): HasMany
+    {
+        return $this->hasMany(OfflinePayment::class);
+    }
+
     public function entitlementOverrides(): HasMany
     {
         return $this->hasMany(TenantEntitlementOverride::class);
