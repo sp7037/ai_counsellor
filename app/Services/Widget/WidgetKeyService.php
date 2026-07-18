@@ -5,10 +5,12 @@ namespace App\Services\Widget;
 use App\Enums\Audit\AuditAction;
 use App\Enums\Widget\WidgetKeyStatus;
 use App\Models\Tenant;
+use App\Models\TenantSite;
 use App\Models\User;
 use App\Models\WidgetKey;
 use App\Services\Audit\AuditLogger;
 use App\Services\Tenancy\TenantSiteBackfillService;
+use App\Services\Tenancy\TenantSiteOwnershipService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -17,15 +19,18 @@ class WidgetKeyService
     public function __construct(
         private readonly AuditLogger $auditLogger,
         private readonly TenantSiteBackfillService $siteBackfill,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
-    public function create(Tenant $tenant, string $name, User $actor, ?int $tenantSiteId = null): WidgetKey
+    public function create(Tenant $tenant, string $name, User $actor, TenantSite|int|null $tenantSite = null): WidgetKey
     {
-        return DB::transaction(function () use ($tenant, $name, $actor, $tenantSiteId): WidgetKey {
-            $siteId = $tenantSiteId ?? $this->siteBackfill->ensureDefaultSite($tenant)->id;
+        return DB::transaction(function () use ($tenant, $name, $actor, $tenantSite): WidgetKey {
+            $site = $tenantSite === null
+                ? $this->siteBackfill->ensureDefaultSite($tenant)
+                : $this->siteOwnership->resolve($tenant, $tenantSite);
 
             $key = $tenant->widgetKeys()->make([
-                'tenant_site_id' => $siteId,
+                'tenant_site_id' => $site->id,
                 'public_key' => $this->generatePublicKey(),
                 'name' => $name,
                 'status' => WidgetKeyStatus::Active->value,
@@ -45,6 +50,42 @@ class WidgetKeyService
 
             return $key;
         });
+    }
+
+    public function ensureActiveForSite(Tenant $tenant, TenantSite $site, ?User $actor = null): WidgetKey
+    {
+        $this->siteOwnership->assertBelongsToTenant($tenant, $site);
+
+        $existing = WidgetKey::query()
+            ->withoutGlobalScopes()
+            ->where('tenant_id', $tenant->id)
+            ->where('tenant_site_id', $site->id)
+            ->where('status', WidgetKeyStatus::Active->value)
+            ->orderBy('id')
+            ->first();
+
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $key = WidgetKey::query()->create([
+            'tenant_id' => $tenant->id,
+            'tenant_site_id' => $site->id,
+            'public_key' => $this->generatePublicKey(),
+            'name' => 'Default widget',
+            'status' => WidgetKeyStatus::Active->value,
+            'created_by' => $actor?->id,
+        ]);
+
+        $this->auditLogger->log(
+            AuditAction::WidgetKeyCreated,
+            $key,
+            $tenant->id,
+            ['public_key' => $key->public_key, 'name' => $key->name],
+            $actor,
+        );
+
+        return $key;
     }
 
     public function rotate(WidgetKey $key, User $actor): WidgetKey
@@ -112,6 +153,12 @@ class WidgetKeyService
         if ($key->tenant_id !== $tenant->id) {
             throw new \RuntimeException('Widget key must belong to the resolved tenant.');
         }
+
+        if ($key->tenant_site_id === null) {
+            throw new \RuntimeException('Widget key must belong to a tenant site.');
+        }
+
+        $this->siteOwnership->resolve($tenant, $key->tenant_site_id);
     }
 
     private function generatePublicKey(): string

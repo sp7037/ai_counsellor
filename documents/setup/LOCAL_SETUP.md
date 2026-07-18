@@ -296,7 +296,7 @@ Credential modes on `/app/{tenant}/ai/configuration`:
 - `platform_managed`
 - `tenant_key_with_explicit_platform_fallback`
 
-If provider configuration is missing or provider times out, the API returns a safe `system` fallback without leaking provider details or creating a successful assistant run.
+If provider configuration is missing or the provider fails, the API returns a safe user-visible `assistant` continuity response. Provider details remain hidden, the failed `ai_runs` row keeps `message_id = null`, and the continuity response is not treated as successful provider output.
 
 ---
 

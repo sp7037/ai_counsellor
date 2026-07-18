@@ -24,6 +24,12 @@ class KnowledgeDocumentService
     {
         $this->assertSafeFile($file);
 
+        if ($item !== null && $item->tenant_id !== $tenant->id) {
+            throw ValidationException::withMessages([
+                'knowledge_item_id' => 'The selected knowledge item is not available for this organisation.',
+            ]);
+        }
+
         return DB::transaction(function () use ($tenant, $file, $actor, $item): KnowledgeDocument {
             $extension = match ($file->getMimeType()) {
                 'application/pdf' => 'pdf',

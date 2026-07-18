@@ -78,6 +78,15 @@ class WidgetIsolationTest extends TestCase
         ['tenant' => $tenantA, 'key' => $keyA, 'domain' => $domainA] = $this->createWidgetReadyTenant();
         ['tenant' => $tenantB, 'user' => $userB, 'key' => $keyB, 'domain' => $domainB] = $this->createWidgetReadyTenant();
 
+        $domainA->update(['domain' => 'tenant-a-only.example']);
+        $tenantA->sites()->where('is_default', true)->firstOrFail()->domains()
+            ->where('normalized_domain', '127.0.0.1')
+            ->update(['domain' => 'tenant-a-only.example', 'normalized_domain' => 'tenant-a-only.example']);
+        $domainB->update(['domain' => 'tenant-b-only.example']);
+        $tenantB->sites()->where('is_default', true)->firstOrFail()->domains()
+            ->where('normalized_domain', '127.0.0.1')
+            ->update(['domain' => 'tenant-b-only.example', 'normalized_domain' => 'tenant-b-only.example']);
+
         $this->actingAs($userB);
 
         Volt::test('tenant.widget.index', ['tenant' => $tenantB])

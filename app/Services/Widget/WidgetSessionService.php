@@ -8,11 +8,13 @@ use App\Enums\Conversations\MessageRole;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Tenant;
+use App\Models\TenantSite;
 use App\Models\TenantWidgetSettings;
 use App\Models\Visitor;
 use App\Models\WidgetKey;
 use App\Models\WidgetSession;
 use App\Services\Tenancy\TenantContext;
+use App\Services\Tenancy\TenantSiteOwnershipService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -20,6 +22,7 @@ class WidgetSessionService
 {
     public function __construct(
         private readonly TenantContext $tenantContext,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
     public function start(
@@ -29,9 +32,25 @@ class WidgetSessionService
         ?string $sourceUrl = null,
         ?string $locale = null,
         ?string $fingerprint = null,
-        ?int $tenantSiteId = null,
+        ?TenantSite $tenantSite = null,
     ): array {
-        return DB::transaction(function () use ($tenant, $widgetKey, $originDomain, $sourceUrl, $locale, $fingerprint, $tenantSiteId): array {
+        return DB::transaction(function () use ($tenant, $widgetKey, $originDomain, $sourceUrl, $locale, $fingerprint, $tenantSite): array {
+            if ($widgetKey->tenant_id !== $tenant->id) {
+                throw new \RuntimeException('Widget key does not belong to the resolved tenant.');
+            }
+
+            $site = $tenantSite ?? $widgetKey->site;
+
+            if (! $site instanceof TenantSite) {
+                throw new \RuntimeException('Widget key is not assigned to a tenant site.');
+            }
+
+            $this->siteOwnership->assertBelongsToTenant($tenant, $site);
+
+            if ($widgetKey->tenant_site_id !== $site->id) {
+                throw new \RuntimeException('Widget key and tenant site do not match.');
+            }
+
             $this->tenantContext->setFromWidgetGateway($tenant);
             $this->tenantContext->enforceIsolation();
 
@@ -41,7 +60,7 @@ class WidgetSessionService
 
             $conversation = Conversation::query()->create([
                 'visitor_id' => $visitor->id,
-                'tenant_site_id' => $tenantSiteId ?? $widgetKey->tenant_site_id,
+                'tenant_site_id' => $site->id,
                 'channel' => ConversationChannel::Widget->value,
                 'status' => ConversationStatus::Open->value,
                 'source_url' => $sourceUrl,
@@ -54,7 +73,7 @@ class WidgetSessionService
 
             $session = WidgetSession::query()->create([
                 'tenant_id' => $tenant->id,
-                'tenant_site_id' => $tenantSiteId ?? $widgetKey->tenant_site_id,
+                'tenant_site_id' => $site->id,
                 'conversation_id' => $conversation->id,
                 'visitor_id' => $visitor->id,
                 'widget_key_id' => $widgetKey->id,
@@ -93,6 +112,8 @@ class WidgetSessionService
         return WidgetSession::query()
             ->where('token_hash', hash('sha256', $token))
             ->where('expires_at', '>', now())
+            ->whereHas('widgetKey', fn ($query) => $query->where('status', \App\Enums\Widget\WidgetKeyStatus::Active->value))
+            ->with(['tenant', 'site', 'widgetKey'])
             ->first();
     }
 
@@ -108,8 +129,8 @@ class WidgetSessionService
 
     public function resolveSettings(Tenant $tenant): TenantWidgetSettings
     {
-        return TenantWidgetSettings::query()->firstOrCreate(
-            ['tenant_id' => $tenant->id],
+        return $tenant->widgetSettings()->firstOrCreate(
+            [],
             [
                 'welcome_message' => (string) config('widget.default_welcome_message', 'Hello! I am your AI counsellor. Ask me about services, admission, eligibility, fees, documents, or counselling support.'),
                 'offline_message' => 'We are currently offline. Leave your details and we will get back to you.',

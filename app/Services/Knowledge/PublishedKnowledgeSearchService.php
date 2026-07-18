@@ -85,7 +85,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 $this->refineSearchTokens($query, $messageTokens),
             ),
         );
-        $courseContext = $conversation !== null ? $this->courseContextFromConversation($conversation, $query) : [];
 
         if ($fromAffirmationTopic && count($requiredTokens) > 2) {
             $matchAnyToken = true;
@@ -99,7 +98,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 $messageTokens = $this->searchTokens($query);
                 $requiredTokens = $this->expandTokensWithSynonyms($messageTokens);
                 $matchAnyToken = count($requiredTokens) > 2;
-                $courseContext = $this->courseContextFromConversation($conversation, $query);
             } elseif ($requiredTokens === []) {
                 $requiredTokens = $this->topicTokensFromAssistantPrompt($conversation);
                 $matchAnyToken = count($requiredTokens) > 1;
@@ -108,17 +106,8 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
             $requiredTokens = $this->contextTokensFromConversation($conversation, 4);
         }
 
-        if ($requiredTokens === [] && $courseContext !== []) {
-            $requiredTokens = $courseContext;
-            $matchAnyToken = true;
-        }
-
         if ($requiredTokens === []) {
             return [];
-        }
-
-        if ($courseContext !== []) {
-            $requiredTokens = array_values(array_unique(array_merge($requiredTokens, $courseContext)));
         }
 
         $contextTokens = ($conversation !== null && $this->isShortFollowUp($query, $messageTokens))
@@ -190,12 +179,7 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 'knowledge_versions.version_number',
             ]);
 
-        if ($this->queryMentionsPartnerUniversity($query)) {
-            $partnerRows = $this->fetchPartnerUniversityAffiliationRows($tenant, $tenantSiteId);
-            $rows = $rows->concat($partnerRows)->unique(fn ($row) => $row->uuid)->values();
-        }
-
-        return $this->rankResults($rows, $query, $requiredTokens, $courseContext)
+        return $this->rankResults($rows, $query, $requiredTokens)
             ->take($limit)
             ->map(function ($row): array {
                 $typeValue = $row->type instanceof KnowledgeItemType
@@ -232,7 +216,7 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         $perTopic = 1;
 
         foreach ($topics as $topic) {
-            $topic = $this->expandQueryWithCourseContext($conversation, trim($topic));
+            $topic = trim($topic);
 
             if ($topic === '') {
                 continue;
@@ -293,130 +277,26 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         }
 
         if (str_contains($normalized, 'document') && str_contains($normalized, 'admission')) {
-            return 'CMS ED admission documents required';
+            return $topic.' required';
         }
 
         if (str_contains($normalized, 'document') && str_contains($normalized, 'required')) {
-            if (preg_match('/\b(cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED admission documents required';
-            }
-
             return $topic.' admission documents required';
         }
 
-        if (str_contains($normalized, 'eligibility')) {
-            if (preg_match('/\b(cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED eligibility';
-            }
-        }
-
         if (preg_match('/\b(fee|fees)\b/iu', $topic) && preg_match('/\b(course|structure)\b/iu', $topic)) {
-            if (preg_match('/\b(cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED course fee';
-            }
-
             return $topic.' course fee';
         }
 
         if (str_contains($normalized, 'payment') && str_contains($normalized, 'fee')) {
-            return $topic.' registration payment razorpay students.php';
+            return $topic.' registration payment';
         }
 
         if (str_contains($normalized, 'syllabus')) {
-            if (preg_match('/\b(cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED syllabus pdf download';
-            }
-
-            if (preg_match('/\bbnys\b/iu', $topic)) {
-                return 'BNYS syllabus pdf download';
-            }
-
-            if (preg_match('/\bdnys\b/iu', $topic)) {
-                return 'DNYS syllabus pdf download';
-            }
-
-            if (preg_match('/\b(cupping|hijama)\b/iu', $topic)) {
-                return 'Cupping Therapy Hijama syllabus pdf download';
-            }
-
             return $topic.' pdf download syllabus';
         }
 
         return $topic;
-    }
-
-    private function expandQueryWithCourseContext(Conversation $conversation, string $query): string
-    {
-        $courseContext = $this->courseContextLabelFromText($query)
-            ?? $this->courseContextLabelFromConversation($conversation, $query);
-
-        if ($courseContext === null) {
-            return $query;
-        }
-
-        if (str_contains(mb_strtolower($query), mb_strtolower($courseContext))) {
-            return $query;
-        }
-
-        return $courseContext.' '.$query;
-    }
-
-    private function courseContextLabelFromConversation(Conversation $conversation, string $query): ?string
-    {
-        $topic = $this->topicSearchQueryFromAssistantPrompt($conversation);
-
-        if ($topic !== null) {
-            $label = $this->courseContextLabelFromText($topic);
-
-            if ($label !== null) {
-                return $label;
-            }
-        }
-
-        $recentText = $conversation->messages()
-            ->whereIn('role', [MessageRole::Visitor->value, MessageRole::Assistant->value])
-            ->orderByDesc('id')
-            ->limit(4)
-            ->pluck('body')
-            ->filter(fn ($body) => is_string($body) && trim($body) !== '')
-            ->implode(' ');
-
-        return $this->courseContextLabelFromText($recentText.' '.$query);
-    }
-
-    private function courseContextLabelFromText(string $text): ?string
-    {
-        if (preg_match('/\bcms\s*ed\b/iu', $text)) {
-            return 'CMS ED';
-        }
-
-        if (preg_match('/\bbnys\b/iu', $text)) {
-            return 'BNYS';
-        }
-
-        if (preg_match('/\bdnys\b/iu', $text)) {
-            return 'DNYS';
-        }
-
-        if (preg_match('/\b(cupping|hijama)\b/iu', $text)) {
-            return 'Cupping Therapy';
-        }
-
-        return null;
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    private function courseContextFromConversation(Conversation $conversation, string $query): array
-    {
-        $label = $this->courseContextLabelFromConversation($conversation, $query);
-
-        if ($label === null) {
-            return [];
-        }
-
-        return $this->searchTokens($label);
     }
 
     /**
@@ -435,24 +315,19 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
             $expanded[] = 'registration';
         }
 
-        if (in_array('payment', $tokens, true)) {
-            $expanded[] = 'razorpay';
-        }
-
         return array_values(array_unique($expanded));
     }
 
     /**
      * @param  \Illuminate\Support\Collection<int, object>  $rows
      * @param  array<int, string>  $tokens
-     * @param  array<int, string>  $courseContext
      * @return \Illuminate\Support\Collection<int, object>
      */
-    private function rankResults($rows, string $query, array $tokens, array $courseContext = [])
+    private function rankResults($rows, string $query, array $tokens)
     {
         $queryLower = mb_strtolower($query);
 
-        return $rows->sortByDesc(function ($row) use ($queryLower, $tokens, $courseContext): int {
+        return $rows->sortByDesc(function ($row) use ($queryLower, $tokens): int {
             $title = mb_strtolower((string) $row->title);
             $body = mb_strtolower((string) $row->body);
             $score = 0;
@@ -473,20 +348,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 if ($token === 'course' && str_contains($title, 'coure')) {
                     $score += 8;
                 }
-            }
-
-            foreach ($courseContext as $token) {
-                if (str_contains($title, $token) || str_contains($body, $token)) {
-                    $score += 18;
-                }
-            }
-
-            if (preg_match('/\bcms\s*ed\b/iu', $queryLower) && str_contains($title, 'bnys') && ! str_contains($title, 'cms')) {
-                $score -= 60;
-            }
-
-            if (preg_match('/\bbnys\b/iu', $queryLower) && str_contains($title, 'cms') && ! str_contains($title, 'bnys')) {
-                $score -= 60;
             }
 
             if (str_contains($queryLower, 'syllabus') && str_contains($title, 'syllabus')) {
@@ -515,7 +376,7 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 $score -= 45;
             }
 
-            if (str_contains($queryLower, 'payment') && (str_contains($title, 'payment') || str_contains($body, 'razorpay'))) {
+            if (str_contains($queryLower, 'payment') && (str_contains($title, 'payment') || str_contains($body, 'payment'))) {
                 $score += 40;
             }
 
@@ -549,19 +410,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
 
             if (preg_match('/\b(fee|fees|cost|price)\b/u', $queryLower) && str_contains($title, 'fee')) {
                 $score += 50;
-            }
-
-            if ($this->queryMentionsPartnerUniversity($queryLower)) {
-                if (str_contains($body, 'asian international')
-                    || str_contains($body, 'sikkim skill')
-                    || str_contains($body, 'mit university')) {
-                    $score += 45;
-                }
-
-                if (preg_match('/\b(fee|fees|cost|price)\b/u', $queryLower)
-                    && (str_contains($body, '70000') || str_contains($body, '70,000') || str_contains($body, 'ugc'))) {
-                    $score += 40;
-                }
             }
 
             return $score;
@@ -663,35 +511,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         $topic = preg_replace('/^the\s+/iu', '', $topic) ?? $topic;
         $topic = trim($topic);
 
-        if (! preg_match('/\s+or\s+/iu', $topic)) {
-            if (preg_match('/\b(?:full\s+list\s+of\s+)?documents?\b/iu', $topic)
-                && preg_match('/\b(?:cms\s*ed|cmsed)\b/iu', $topic)
-                && preg_match('/\b(admission|registration|required|needed)\b/iu', $topic)) {
-                return 'CMS ED admission documents required';
-            }
-
-            if (preg_match('/\beligibility\b/iu', $topic) && preg_match('/\b(?:cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED eligibility';
-            }
-
-            if (preg_match('/\b(?:course\s+)?fee(?:s)?(?:\s+structure)?\b/iu', $topic)
-                && preg_match('/\b(?:cms\s*ed|cmsed)\b/iu', $topic)) {
-                return 'CMS ED course fee';
-            }
-        }
-
-        if (preg_match('/\b((?:cms\s*ed|cmsed|bnys|dnys|bams\s*am|cupping(?:\s+therapy)?|hijama)[^,?]*syllabus[^,?]*)/iu', $topic, $matches)) {
-            return trim($matches[1]);
-        }
-
-        if (preg_match('/\b(syllabus[^,?]*(?:cms\s*ed|cmsed|bnys|dnys|bams|cupping|hijama)[^,?]*)/iu', $topic, $matches)) {
-            return trim($matches[1]);
-        }
-
-        if (preg_match('/\b((?:cms\s*ed|cmsed|bnys|dnys|bams\s*am|cupping(?:\s+therapy)?|hijama)[^,?]*(?:brochure|prospectus|details)[^,?]*)/iu', $topic, $matches)) {
-            return trim($matches[1]);
-        }
-
         return $topic !== '' ? $topic : null;
     }
 
@@ -778,7 +597,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
             'doceuments', 'documets', 'docments' => 'documents',
             'eligibilty', 'eligiblity' => 'eligibility',
             'duraton', 'duartion' => 'duration',
-            'cmsed' => 'cms',
             default => $token,
         };
     }
@@ -791,29 +609,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
     {
         $queryLower = mb_strtolower($query);
 
-        if (preg_match('/\b(cms|ed)\b/u', $queryLower) && preg_match('/\b(fee|fees|cost|price)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => in_array($token, ['cms', 'ed', 'fee', 'fees', 'cost', 'price', 'course'], true),
-            ));
-
-            if (count($core) >= 2) {
-                return $core;
-            }
-        }
-
-        if (preg_match('/\b(cms|ed)\b/u', $queryLower)
-            && preg_match('/\b(university|college|institute|name)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => in_array($token, ['cms', 'ed', 'university', 'college', 'institute', 'name'], true),
-            ));
-
-            if (count($core) >= 2) {
-                return $core;
-            }
-        }
-
         if (preg_match('/\b(syllabus|brochure|prospectus|pdf)\b/u', $queryLower)) {
             $core = array_values(array_filter(
                 $tokens,
@@ -821,44 +616,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
             ));
 
             if ($core !== []) {
-                return $core;
-            }
-        }
-
-        if (preg_match('/\b(document|documents)\b/u', $queryLower)
-            && preg_match('/\b(admission|registration|required|needed)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => in_array($token, ['cms', 'ed', 'document', 'documents', 'admission', 'registration', 'required'], true),
-            ));
-
-            if ($core !== []) {
-                if (! in_array('documents', $core, true)) {
-                    $core[] = 'documents';
-                }
-
-                return array_values(array_unique($core));
-            }
-        }
-
-        if (preg_match('/\b(eligibility|qualification)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => in_array($token, ['cms', 'ed', 'eligibility', 'qualification', 'course'], true),
-            ));
-
-            if (count($core) >= 2) {
-                return $core;
-            }
-        }
-
-        if (preg_match('/\b(fee|fees|cost|price)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => in_array($token, ['cms', 'ed', 'fee', 'fees', 'cost', 'price', 'course'], true),
-            ));
-
-            if (count($core) >= 2) {
                 return $core;
             }
         }
@@ -880,49 +637,4 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         return $semantic !== [] ? $semantic : $tokens;
     }
 
-    private function queryMentionsPartnerUniversity(string $query): bool
-    {
-        return (bool) preg_match(
-            '/\b(asian|sikkim|mit|international\s+university|skill\s+university)\b/iu',
-            $query,
-        );
-    }
-
-    /**
-     * @return \Illuminate\Support\Collection<int, object>
-     */
-    private function fetchPartnerUniversityAffiliationRows(Tenant $tenant, ?int $tenantSiteId)
-    {
-        return KnowledgeItem::query()
-            ->where('knowledge_items.tenant_id', $tenant->id)
-            ->where(function ($builder) use ($tenantSiteId): void {
-                $builder->whereNull('knowledge_items.tenant_site_id');
-
-                if ($tenantSiteId !== null) {
-                    $builder->orWhere('knowledge_items.tenant_site_id', $tenantSiteId);
-                }
-            })
-            ->where('status', KnowledgeItemStatus::Published->value)
-            ->whereNotNull('current_version_id')
-            ->join('knowledge_versions', 'knowledge_items.current_version_id', '=', 'knowledge_versions.id')
-            ->where(function ($builder): void {
-                $builder->where('knowledge_versions.body', 'like', '%Asian International%')
-                    ->orWhere('knowledge_versions.body', 'like', '%Sikkim Skill%')
-                    ->orWhere('knowledge_versions.body', 'like', '%MIT University%');
-            })
-            ->where(function ($builder): void {
-                $builder->where('knowledge_versions.title', 'like', '%cms%')
-                    ->where('knowledge_versions.title', 'like', '%ed%');
-            })
-            ->orderByDesc('knowledge_items.published_at')
-            ->limit(3)
-            ->get([
-                'knowledge_items.uuid',
-                'knowledge_items.type',
-                'knowledge_items.locale',
-                'knowledge_versions.title',
-                'knowledge_versions.body',
-                'knowledge_versions.version_number',
-            ]);
-    }
 }

@@ -4,7 +4,9 @@ namespace App\Http\Middleware;
 
 use App\Services\Tenancy\TenantContext;
 use App\Services\Widget\OriginValidator;
+use App\Services\Widget\WidgetDomainMatcher;
 use App\Services\Widget\WidgetSessionService;
+use App\Services\Tenancy\TenantSiteOwnershipService;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -15,6 +17,8 @@ class ResolveWidgetSession
         private readonly WidgetSessionService $sessionService,
         private readonly TenantContext $tenantContext,
         private readonly OriginValidator $originValidator,
+        private readonly WidgetDomainMatcher $domainMatcher,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -37,19 +41,30 @@ class ResolveWidgetSession
             return response()->json(['message' => 'Organisation unavailable.'], 403);
         }
 
-        $originDomain = $this->originValidator->extractOriginDomain(
-            $request->headers->get('Origin'),
-            $request->headers->get('Referer'),
-        );
+        $origin = $request->headers->get('Origin');
+        $referer = $request->headers->get('Referer');
+        $originDomain = is_string($origin) && trim($origin) !== ''
+            ? $this->originValidator->extractOriginHeaderDomain($origin)
+            : ($request->isMethodSafe() ? $this->originValidator->extractRefererDomain($referer) : null);
 
-        if ($originDomain !== null
-            && $this->originValidator->normalizeDomain($originDomain) !== $this->originValidator->normalizeDomain($session->origin_domain)) {
-            $localAllowed = config('widget.allow_local_origins')
-                && in_array($request->headers->get('Origin'), config('widget.local_origins', []), true);
+        if ($originDomain === null || $session->tenant_site_id === null || $session->site === null) {
+            return $this->denyContinuation();
+        }
 
-            if (! $localAllowed) {
-                return response()->json(['message' => 'Origin mismatch.'], 403);
-            }
+        try {
+            $site = $this->siteOwnership->resolve($tenant, $session->site);
+        } catch (\Throwable) {
+            return $this->denyContinuation();
+        }
+
+        $canonicalOrigin = $this->originValidator->normalizeDomain($originDomain);
+        $canonicalSessionOrigin = $this->originValidator->normalizeDomain((string) $session->origin_domain);
+
+        if ($canonicalOrigin === ''
+            || $canonicalSessionOrigin === ''
+            || $canonicalOrigin !== $canonicalSessionOrigin
+            || ! $this->domainMatcher->isAllowedForSite($site, $originDomain, $origin)) {
+            return $this->denyContinuation();
         }
 
         $this->tenantContext->setFromWidgetGateway($tenant);
@@ -59,6 +74,11 @@ class ResolveWidgetSession
         $request->attributes->set('widget_session', $session->fresh());
 
         return $next($request);
+    }
+
+    private function denyContinuation(): Response
+    {
+        return response()->json(['message' => 'Widget request denied.'], 403);
     }
 
     private function extractToken(Request $request): ?string

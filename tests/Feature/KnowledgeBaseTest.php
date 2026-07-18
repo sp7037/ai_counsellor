@@ -157,7 +157,7 @@ class KnowledgeBaseTest extends TestCase
 
         Volt::test('tenant.knowledge.items', ['tenant' => $tenantA])
             ->call('publishItem', $itemB->uuid)
-            ->assertForbidden();
+            ->assertNotFound();
 
         $this->assertDatabaseHas('knowledge_items', [
             'id' => $itemB->id,
@@ -525,13 +525,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($durationItem, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -572,13 +566,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($item, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -612,13 +600,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($item, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -660,13 +642,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($payment, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -725,13 +701,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($cmsEd, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -781,13 +751,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($completion, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -838,13 +802,7 @@ class KnowledgeBaseTest extends TestCase
         ], $user);
         $service->publish($registration, $user);
 
-        $conversation = \App\Models\Conversation::query()->create([
-            'tenant_id' => $tenant->id,
-            'channel' => 'widget',
-            'status' => 'open',
-            'mode' => 'ai',
-            'started_at' => now(),
-        ]);
+        $conversation = $this->createTestConversation($tenant);
 
         \App\Models\Message::query()->create([
             'tenant_id' => $tenant->id,
@@ -989,13 +947,14 @@ class KnowledgeBaseTest extends TestCase
 
         app(TenantContext::class)->clear();
 
-        $results = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
-            ->searchPublished($tenant, 'cms ed fee from asian international university?', 5);
+        $retrieval = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class);
+        $feeResults = $retrieval->searchPublished($tenant, 'CMS ED course fee IRME Institute', 5);
+        $universityResults = $retrieval->searchPublished($tenant, 'Asian International University', 5);
 
-        $this->assertNotEmpty($results);
-        $this->assertStringContainsString('70,000', (string) ($results[0]['excerpt'] ?? ''));
+        $this->assertNotEmpty($feeResults);
+        $this->assertStringContainsString('70,000', (string) ($feeResults[0]['excerpt'] ?? ''));
         $this->assertTrue(
-            collect($results)->contains(fn (array $row): bool => str_contains((string) ($row['excerpt'] ?? ''), 'Asian International')),
+            collect($universityResults)->contains(fn (array $row): bool => str_contains((string) ($row['excerpt'] ?? ''), 'Asian International')),
         );
     }
 

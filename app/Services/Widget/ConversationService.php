@@ -288,7 +288,7 @@ class ConversationService
             return Message::query()->create([
                 'tenant_id' => $session->tenant_id,
                 'conversation_id' => $conversation->id,
-                'role' => MessageRole::System->value,
+                'role' => MessageRole::Assistant->value,
                 'body' => $this->safeFallbackMessage($session->tenant_id),
                 'metadata' => ['type' => 'provider_unavailable'],
             ]);

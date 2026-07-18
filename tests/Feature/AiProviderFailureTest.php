@@ -16,9 +16,9 @@ class AiProviderFailureTest extends TestCase
     use RefreshDatabase;
 
     #[DataProvider('failureTriggerProvider')]
-    public function test_provider_failures_persist_failed_run_and_system_fallback(string $trigger, string $category): void
+    public function test_provider_failures_persist_failed_run_and_safe_assistant_fallback(string $trigger, string $category): void
     {
-        ['key' => $key] = $this->createWidgetReadyTenant();
+        ['tenant' => $tenant, 'key' => $key] = $this->createWidgetReadyTenant();
         $token = $this->widgetSessionToken($key);
 
         $response = $this->postJson('/widget/v1/messages', [
@@ -29,13 +29,22 @@ class AiProviderFailureTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
 
-        $this->assertSame('system', $response->json('reply.role'));
+        $this->assertSame('assistant', $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase($trigger, (string) $response->json('reply.body'));
+        $this->assertStringNotContainsStringIgnoringCase('fake', (string) $response->json('reply.body'));
         $this->assertDatabaseHas('ai_runs', [
+            'tenant_id' => $tenant->id,
             'status' => AiRunStatus::Failed->value,
             'error_category' => $category,
             'message_id' => null,
         ]);
-        $this->assertSame(0, Message::query()->where('role', MessageRole::Assistant->value)->count());
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $response->json('reply.uuid'),
+            'tenant_id' => $tenant->id,
+            'role' => MessageRole::Assistant->value,
+            'metadata' => json_encode(['type' => 'knowledge_fallback']),
+        ]);
+        $this->assertSame(1, Message::query()->where('role', MessageRole::Assistant->value)->count());
     }
 
     public static function failureTriggerProvider(): array
@@ -66,10 +75,87 @@ class AiProviderFailureTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
 
-        $this->assertSame('system', $response->json('reply.role'));
+        $this->assertSame('assistant', $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('api key', (string) $response->json('reply.body'));
+        $this->assertStringNotContainsStringIgnoringCase('tenant_key_required', (string) $response->json('reply.body'));
         $this->assertDatabaseHas('ai_runs', [
+            'tenant_id' => $tenant->id,
             'status' => AiRunStatus::Failed->value,
             'error_category' => AiErrorCategory::MissingKey->value,
+            'message_id' => null,
+        ]);
+    }
+
+    public function test_provider_failure_fallback_cannot_use_another_tenants_prompt_context_or_secret(): void
+    {
+        ['tenant' => $tenantA, 'key' => $keyA] = $this->createWidgetReadyTenant();
+        ['tenant' => $tenantB, 'user' => $userB] = $this->createWidgetReadyTenant();
+
+        $this->withTenantContext($userB, $tenantB);
+        $settingsB = $tenantB->settings()->firstOrFail();
+        $settingsB->update(['assistant_name' => 'Tenant B Private Assistant']);
+        $itemB = app(\App\Services\Knowledge\KnowledgeItemService::class)->createDraft($tenantB, [
+            'type' => 'faq',
+            'title' => 'Tenant B private fallback fact',
+            'body' => 'TENANT_B_PRIVATE_FALLBACK_CONTENT',
+        ], $userB);
+        app(\App\Services\Knowledge\KnowledgeItemService::class)->publish($itemB, $userB);
+        $this->configureTenantAi($tenantB, $userB, [
+            'credential_mode' => 'tenant_key_required',
+            'api_key' => 'sk-tenant-b-private-fallback-key',
+        ]);
+        app(\App\Services\Tenancy\TenantContext::class)->clear();
+
+        $tokenA = $this->widgetSessionToken($keyA);
+        $response = $this->postJson('/widget/v1/messages', [
+            'body' => 'trigger timeout',
+            'request_id' => (string) str()->uuid(),
+        ], [
+            'Origin' => 'http://127.0.0.1:8000',
+            'Authorization' => 'Bearer '.$tokenA,
+        ])->assertOk();
+
+        $body = (string) $response->json('reply.body');
+        $this->assertSame('assistant', $response->json('reply.role'));
+        $this->assertStringNotContainsString('Tenant B Private Assistant', $body);
+        $this->assertStringNotContainsString('TENANT_B_PRIVATE_FALLBACK_CONTENT', $body);
+        $this->assertStringNotContainsString('sk-tenant-b-private-fallback-key', $body);
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $response->json('reply.uuid'),
+            'tenant_id' => $tenantA->id,
+            'role' => MessageRole::Assistant->value,
+        ]);
+        $this->assertSame(0, Message::withoutGlobalScopes()->where('tenant_id', $tenantB->id)->count());
+        $this->assertSame(0, AiRun::withoutGlobalScopes()->where('tenant_id', $tenantB->id)->count());
+    }
+
+    public function test_disabled_knowledge_fallback_still_returns_safe_assistant_continuity(): void
+    {
+        config(['widget.knowledge_fallback.enabled' => false]);
+        ['tenant' => $tenant, 'key' => $key] = $this->createWidgetReadyTenant();
+        $token = $this->widgetSessionToken($key);
+
+        $response = $this->postJson('/widget/v1/messages', [
+            'body' => 'trigger timeout',
+            'request_id' => (string) str()->uuid(),
+        ], [
+            'Origin' => 'http://127.0.0.1:8000',
+            'Authorization' => 'Bearer '.$token,
+        ])->assertOk();
+
+        $this->assertSame(MessageRole::Assistant->value, $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('fake timeout', (string) $response->json('reply.body'));
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $response->json('reply.uuid'),
+            'tenant_id' => $tenant->id,
+            'role' => MessageRole::Assistant->value,
+            'metadata' => json_encode(['type' => 'provider_unavailable']),
+        ]);
+        $this->assertDatabaseHas('ai_runs', [
+            'tenant_id' => $tenant->id,
+            'status' => AiRunStatus::Failed->value,
+            'error_category' => AiErrorCategory::Timeout->value,
+            'message_id' => null,
         ]);
     }
 

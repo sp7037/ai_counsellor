@@ -41,7 +41,7 @@ Distinct states. Suspension is administrative (`tenants.status`). Subscription e
 ## Usage counting / reservation
 
 - AI runs: count successful `ai_runs` in billing period
-- Safe system fallbacks not counted as successful AI responses
+- Safe assistant continuity messages from failed runs are not counted as successful provider responses
 - `tenant_usage_counters` with `reserve` / `confirm` / `release` around provider calls
 - Failed provider calls release reservation without incrementing used count
 

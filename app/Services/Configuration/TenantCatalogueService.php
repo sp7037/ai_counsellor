@@ -109,12 +109,17 @@ class TenantCatalogueService
             $this->assertUnderLimit($tenant, $modelClass);
 
             $payload = $this->normalizePayload($data);
-            $payload['tenant_id'] = $tenant->id;
             $payload['created_by'] = $actor->id;
             $payload['status'] = CatalogueStatus::Active->value;
 
             /** @var Model $item */
-            $item = $modelClass::query()->create($payload);
+            $item = new $modelClass($payload);
+            $item->setAttribute('tenant_id', $tenant->id);
+            $item->save();
+
+            if ((int) $item->getAttribute('tenant_id') !== $tenant->id) {
+                throw new \RuntimeException('Catalogue item must belong to the resolved tenant.');
+            }
 
             $this->auditLogger->log($action, $item, $tenant->id, ['name' => $item->getAttribute('name')], $actor);
 

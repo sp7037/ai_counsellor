@@ -102,8 +102,9 @@ Unique: one config per tenant.
    - `ai_runs` updated with usage/latency
 8. Failure:
    - no fake assistant success persisted
-   - safe system fallback message persisted
+   - safe assistant-role continuity message persisted separately from the failed run
    - `ai_runs` failed with safe error category
+   - `ai_runs.message_id` remains null and the continuity message is not counted as provider output
 
 ## Prompt safety controls
 
@@ -119,7 +120,7 @@ Unique: one config per tenant.
 - Response includes persisted `visitor_message` + `reply`
 - Reply role:
   - `assistant` on successful AI generation
-  - `system` for safe fallback on provider/runtime failure
+  - `assistant` for a safe user-visible continuity response on provider/runtime failure; the failed run remains unlinked and failed
 
 ## Authorization and admin UI
 

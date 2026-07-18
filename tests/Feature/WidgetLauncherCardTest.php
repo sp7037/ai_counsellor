@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\Configuration\LauncherMode;
+use App\Enums\Tenancy\TenantRole;
 use App\Models\PlatformSetting;
 use App\Models\Tenant;
 use App\Models\TenantSettings;
@@ -36,7 +37,7 @@ class WidgetLauncherCardTest extends TestCase
 
     public function test_tenant_admin_can_save_card_launcher_settings(): void
     {
-        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember();
+        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember(role: TenantRole::Owner);
         $this->actingAs($user);
         $this->withTenantContext($user, $tenant);
 
@@ -166,6 +167,7 @@ class WidgetLauncherCardTest extends TestCase
         ]);
 
         $configA = app(WidgetPublicConfigService::class)->chromeFor($tenantA);
+        app(TenantContext::class)->clear();
         $configB = app(WidgetPublicConfigService::class)->chromeFor($tenantB);
 
         $this->assertSame('Tenant A card', $configA['launcher']['card']['title']);
@@ -194,7 +196,7 @@ class WidgetLauncherCardTest extends TestCase
     {
         Storage::fake('public');
 
-        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember();
+        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember(role: TenantRole::Owner);
         $this->actingAs($user);
         $this->withTenantContext($user, $tenant);
 

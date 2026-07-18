@@ -43,8 +43,12 @@ Database protections:
 
 - Failed provider calls persist `ai_runs.status = failed` with safe `error_category`
 - No assistant message is linked to failed runs
-- Visitor-safe fallback is returned as a `system` role message and excluded from later provider history
-- Fallback text is operational only and must not fabricate counselling answers
+- A visitor-safe continuity response is persisted separately as an `assistant` role message because it is application-generated, user-visible conversation content
+- The continuity response is never linked through `ai_runs.message_id`, never changes the failed run to success, and never counts as provider output
+- Provider diagnostics, exception messages, credentials, and private tenant configuration must not appear in the continuity response
+- Continuity text may use tenant-scoped published knowledge or configured safe contact guidance, but must not fabricate counselling answers
+
+This section was amended on 2026-07-18 to document the assistant-role continuity behavior introduced by the counselling fallback changes on 2026-06-23 and the knowledge fallback changes on 2026-07-13. It supersedes the original Module 5 system-role presentation rule while preserving failed-run and billing semantics.
 
 ## Consequences
 

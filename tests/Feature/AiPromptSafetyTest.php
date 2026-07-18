@@ -96,7 +96,8 @@ class AiPromptSafetyTest extends TestCase
 
     public function test_empty_knowledge_prompt_includes_contact_fallback(): void
     {
-        ['tenant' => $tenant, 'user' => $user] = $this->createWidgetReadyTenant();
+        ['tenant' => $tenant, 'user' => $user, 'key' => $key] = $this->createWidgetReadyTenant();
+        $this->widgetSessionToken($key);
 
         app(\App\Services\Tenancy\TenantContext::class)->resolveForUser($user, $tenant);
         app(\App\Services\Tenancy\TenantContext::class)->enforceIsolation();
@@ -122,15 +123,20 @@ class AiPromptSafetyTest extends TestCase
         $this->assertStringContainsString('Knowledge-first rule', $joined);
     }
 
-    public function test_system_fallback_messages_are_excluded_from_provider_history(): void
+    public function test_safe_assistant_fallback_history_contains_no_provider_diagnostics(): void
     {
         ['key' => $key] = $this->createWidgetReadyTenant();
         $token = $this->widgetSessionToken($key);
 
-        $this->postJson('/widget/v1/messages', ['body' => 'trigger timeout'], [
+        $response = $this->postJson('/widget/v1/messages', ['body' => 'trigger timeout'], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
+        $fallbackBody = (string) $response->json('reply.body');
+
+        $this->assertSame(MessageRole::Assistant->value, $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('fake timeout', $fallbackBody);
+        $this->assertStringNotContainsStringIgnoringCase('provider', $fallbackBody);
 
         $conversation = Conversation::query()->firstOrFail();
         $settings = TenantSettings::query()->first();
@@ -144,6 +150,8 @@ class AiPromptSafetyTest extends TestCase
         );
 
         $joined = implode("\n", array_map(fn (AiMessage $message) => $message->content, $messages));
-        $this->assertStringNotContainsString('temporarily unavailable', strtolower($joined));
+        $this->assertStringContainsString($fallbackBody, $joined);
+        $this->assertStringNotContainsStringIgnoringCase('fake timeout', $joined);
+        $this->assertStringNotContainsStringIgnoringCase('api key', $joined);
     }
 }

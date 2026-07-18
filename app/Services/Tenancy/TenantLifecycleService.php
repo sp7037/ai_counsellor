@@ -23,6 +23,7 @@ class TenantLifecycleService
         private AuditLogger $auditLogger,
         private MembershipLifecycleService $membershipLifecycle,
         private TenantIdentifierReleaseService $identifierRelease,
+        private FreshTenantProvisioningService $freshTenantProvisioning,
     ) {}
 
     public function createTenant(
@@ -33,7 +34,7 @@ class TenantLifecycleService
         return DB::transaction(function () use ($attributes, $owner, $actor): Tenant {
             $tenant = Tenant::query()->create([
                 'name' => $attributes['name'],
-                'slug' => $attributes['slug'],
+                'slug' => $attributes['slug'] ?? $this->generateSlug($attributes['name']),
                 'legal_name' => $attributes['legal_name'] ?? null,
                 'email' => $attributes['email'] ?? null,
                 'phone' => $attributes['phone'] ?? null,
@@ -51,8 +52,13 @@ class TenantLifecycleService
 
             if ($owner !== null) {
                 $this->addOwner($tenant, $owner, $actor);
-                $tenant = $this->activate($tenant->fresh(), $actor);
+            }
+
+            $tenant = $this->freshTenantProvisioning->provision($tenant, $actor ?? $owner);
+
+            if ($owner !== null) {
                 $this->provisionDefaultTrial($tenant, $actor);
+                $tenant = $this->activate($tenant->fresh(), $actor);
             }
 
             return $tenant;

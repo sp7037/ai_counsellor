@@ -67,7 +67,7 @@ class AiIdempotencyTest extends TestCase
         $this->assertSame(1, AiRun::query()->where('status', AiRunStatus::Success->value)->count());
     }
 
-    public function test_retry_after_provider_timeout_creates_one_assistant_message(): void
+    public function test_retry_after_provider_timeout_preserves_safe_fallback_and_one_successful_ai_reply(): void
     {
         ['key' => $key] = $this->createWidgetReadyTenant();
         $token = $this->widgetSessionToken($key);
@@ -81,10 +81,16 @@ class AiIdempotencyTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
 
-        $this->assertSame('system', $failed->json('reply.role'));
+        $this->assertSame('assistant', $failed->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('timeout', (string) $failed->json('reply.body'));
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $failed->json('reply.uuid'),
+            'role' => MessageRole::Assistant->value,
+        ]);
         $this->assertDatabaseHas('ai_runs', [
             'request_uuid' => $requestId,
             'status' => AiRunStatus::Failed->value,
+            'message_id' => null,
         ]);
 
         $success = $this->postJson('/widget/v1/messages', [
@@ -96,9 +102,12 @@ class AiIdempotencyTest extends TestCase
         ])->assertOk();
 
         $this->assertSame('assistant', $success->json('reply.role'));
+        $this->assertNotSame($failed->json('reply.uuid'), $success->json('reply.uuid'));
         $this->assertSame(1, Message::query()->where('role', MessageRole::Visitor->value)->count());
-        $this->assertSame(1, Message::query()->where('role', MessageRole::Assistant->value)->count());
+        $this->assertSame(2, Message::query()->where('role', MessageRole::Assistant->value)->count());
+        $this->assertSame(1, Message::query()->where('metadata->type', 'knowledge_fallback')->count());
         $this->assertSame(1, AiRun::query()->where('status', AiRunStatus::Success->value)->count());
+        $this->assertNotNull(AiRun::query()->where('status', AiRunStatus::Success->value)->firstOrFail()->message_id);
     }
 
     public function test_cross_tenant_identical_request_uuid_remains_isolated(): void

@@ -14,6 +14,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
 use App\Services\Billing\EntitlementResolver;
+use App\Services\Tenancy\TenantSiteOwnershipService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -27,6 +28,7 @@ class LeadCreationService
         private readonly LeadNameGuard $nameGuard,
         private readonly LeadIdentityResolver $identity,
         private readonly LeadMetadataUpdateService $metadataUpdate,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
     /**
@@ -70,6 +72,28 @@ class LeadCreationService
                     ->find($input['conversation_id'])
                 : null;
 
+            if (isset($input['conversation_id']) && $conversation === null) {
+                throw ValidationException::withMessages([
+                    'conversation_id' => 'The selected conversation is not available for this organisation.',
+                ]);
+            }
+
+            $requestedSite = isset($input['tenant_site_id'])
+                ? $this->siteOwnership->resolve($tenant, (int) $input['tenant_site_id'])
+                : null;
+
+            if ($conversation?->tenant_site_id !== null) {
+                $conversationSite = $this->siteOwnership->resolve($tenant, (int) $conversation->tenant_site_id);
+
+                if ($requestedSite !== null && $requestedSite->id !== $conversationSite->id) {
+                    throw ValidationException::withMessages([
+                        'tenant_site_id' => 'The selected site does not match the conversation site.',
+                    ]);
+                }
+
+                $requestedSite = $conversationSite;
+            }
+
             $matched = $this->identity->resolve(
                 $tenant,
                 $input['mobile'] ?? null,
@@ -96,7 +120,7 @@ class LeadCreationService
 
             $lead = new Lead([
                 'tenant_id' => $tenant->id,
-                'tenant_site_id' => $conversation?->tenant_site_id ?? ($input['tenant_site_id'] ?? null),
+                'tenant_site_id' => $requestedSite?->id,
                 'conversation_id' => $input['conversation_id'] ?? null,
                 'source' => $source,
                 'source_reference' => $sourceReference,

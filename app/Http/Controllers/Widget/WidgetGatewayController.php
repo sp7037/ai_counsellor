@@ -67,7 +67,7 @@ class WidgetGatewayController extends Controller
             $validated['source_url'] ?? null,
             $validated['locale'] ?? null,
             $validated['fingerprint'] ?? null,
-            $resolved['tenant_site']->id,
+            $resolved['tenant_site'],
         );
 
         $publicConfig = $this->publicConfigService->forTenant($resolved['tenant']);

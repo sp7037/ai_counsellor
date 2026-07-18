@@ -57,7 +57,8 @@ class WidgetTenantResolver
             throw new WidgetGatewayDeniedException('Origin required.', 'origin_required');
         }
 
-        $crossTenantDomain = $this->domainMatcher->originBelongsToAnotherTenant($site, $originDomain);
+        $crossTenantDomain = ! $this->originValidator->isAllowedLocalOrigin($origin)
+            && $this->domainMatcher->originBelongsToAnotherTenant($site, $originDomain);
 
         if ($crossTenantDomain) {
             $this->accessLogger->log(

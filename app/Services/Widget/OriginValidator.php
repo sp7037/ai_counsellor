@@ -6,19 +6,50 @@ class OriginValidator
 {
     public function extractOriginDomain(?string $origin, ?string $referer = null): ?string
     {
-        $candidate = $origin ?: $referer;
+        if ($origin !== null && trim($origin) !== '') {
+            return $this->extractHttpDomain($origin, false);
+        }
 
-        if ($candidate === null || $candidate === '') {
+        return $this->extractHttpDomain($referer, true);
+    }
+
+    public function extractOriginHeaderDomain(?string $origin): ?string
+    {
+        return $this->extractHttpDomain($origin, false);
+    }
+
+    public function extractRefererDomain(?string $referer): ?string
+    {
+        return $this->extractHttpDomain($referer, true);
+    }
+
+    private function extractHttpDomain(?string $candidate, bool $allowPath): ?string
+    {
+        if ($candidate === null || trim($candidate) === '') {
             return null;
         }
 
-        $host = parse_url($candidate, PHP_URL_HOST);
+        $candidate = trim($candidate);
+        $parts = parse_url($candidate);
 
-        if (! is_string($host) || $host === '') {
+        if (! is_array($parts)
+            || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+            || ! is_string($parts['host'] ?? null)
+            || ($parts['host'] ?? '') === ''
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || isset($parts['query'])
+            || isset($parts['fragment'])) {
             return null;
         }
 
-        return strtolower($host);
+        $path = (string) ($parts['path'] ?? '');
+
+        if (! $allowPath && ! in_array($path, ['', '/'], true)) {
+            return null;
+        }
+
+        return strtolower($parts['host']);
     }
 
     public function isAllowedLocalOrigin(?string $origin): bool

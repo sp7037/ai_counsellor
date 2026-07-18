@@ -493,7 +493,7 @@ See [MODULE_5_SCHEMA.md](MODULE_5_SCHEMA.md).
 - Cross-tenant orchestration and knowledge retrieval isolation tests
 - Prompt trust-hierarchy and injection-boundary tests
 - Secret redaction in logs, audits, model serialization, and widget responses
-- Provider failure vs assistant-success semantics (`system` fallback excluded from provider history)
+- Provider failure vs assistant-success semantics (safe assistant continuity is separate from the failed run and never linked as provider output)
 - OpenAI HTTP safety tests with Laravel HTTP fakes (no real API calls)
 - `ai_runs` usage integrity (`credential_source`, `triggering_message_id`, `attempt_number`)
 - Knowledge search tenant filter bugfix in `PublishedKnowledgeSearchService`
@@ -521,7 +521,7 @@ See [MODULE_5_SCHEMA.md](MODULE_5_SCHEMA.md).
 - Cross-tenant orchestration and knowledge retrieval isolation tests
 - Prompt trust-hierarchy and injection-boundary tests
 - Secret redaction in logs, audits, model serialization, and widget responses
-- Provider failure vs assistant-success semantics (`system` fallback excluded from provider history)
+- Provider failure vs assistant-success semantics (safe assistant continuity is separate from the failed run and never linked as provider output)
 - OpenAI HTTP safety tests with Laravel HTTP fakes (no real API calls)
 - `ai_runs` usage integrity (`credential_source`, `triggering_message_id`, `attempt_number`)
 - Knowledge search tenant filter bugfix in `PublishedKnowledgeSearchService`

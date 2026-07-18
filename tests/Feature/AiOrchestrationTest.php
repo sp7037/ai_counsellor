@@ -10,6 +10,7 @@ use App\Models\Conversation;
 use App\Models\Lead;
 use App\Models\Message;
 use App\Models\TenantSettings;
+use App\Models\WidgetSession;
 use App\Services\AI\AiPromptBuilder;
 use App\Services\AI\TenantAiConfigService;
 use App\Services\Knowledge\KnowledgeItemService;
@@ -74,7 +75,7 @@ class AiOrchestrationTest extends TestCase
         $this->assertSame(1, Message::query()->where('role', MessageRole::Assistant->value)->count());
     }
 
-    public function test_timeout_failure_returns_safe_system_fallback_without_fake_assistant_success(): void
+    public function test_timeout_failure_returns_safe_assistant_fallback_without_fake_ai_success(): void
     {
         ['key' => $key] = $this->createWidgetReadyTenant();
 
@@ -90,8 +91,18 @@ class AiOrchestrationTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
 
-        $this->assertSame('system', $response->json('reply.role'));
-        $this->assertDatabaseHas('ai_runs', ['status' => 'failed', 'error_category' => 'timeout']);
+        $this->assertSame('assistant', $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('timeout', (string) $response->json('reply.body'));
+        $this->assertStringNotContainsStringIgnoringCase('provider', (string) $response->json('reply.body'));
+        $this->assertDatabaseHas('ai_runs', [
+            'status' => 'failed',
+            'error_category' => 'timeout',
+            'message_id' => null,
+        ]);
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $response->json('reply.uuid'),
+            'role' => MessageRole::Assistant->value,
+        ]);
     }
 
     public function test_staff_cannot_manage_ai_configuration(): void
@@ -161,7 +172,7 @@ class AiOrchestrationTest extends TestCase
 
         app(TenantAiConfigService::class)->upsert($tenantA, [
             'provider' => 'fake',
-            'model' => 'tenant-a-model',
+            'model' => 'fake-model',
             'temperature' => 0.2,
             'max_output_tokens' => 400,
             'timeout_seconds' => 15,
@@ -173,7 +184,7 @@ class AiOrchestrationTest extends TestCase
 
         Volt::test('tenant.ai.configuration', ['tenant' => $tenantB])
             ->set('provider', 'fake')
-            ->set('model', 'tenant-b-model')
+            ->set('model', 'fake-model')
             ->set('temperature', 0.2)
             ->set('maxOutputTokens', 400)
             ->set('timeoutSeconds', 15)
@@ -184,7 +195,7 @@ class AiOrchestrationTest extends TestCase
 
         $this->assertDatabaseHas('tenant_ai_configs', [
             'tenant_id' => $tenantB->id,
-            'model' => 'tenant-b-model',
+            'model' => 'fake-model',
         ]);
     }
 
@@ -521,6 +532,15 @@ class AiOrchestrationTest extends TestCase
         $tokenB = $this->postJson('/widget/v1/session', ['widget_key' => $keyB->public_key], [
             'Origin' => 'http://127.0.0.1:8000',
         ])->json('session_token');
+        $sessionB = WidgetSession::withoutGlobalScopes()
+            ->where('token_hash', hash('sha256', $tokenB))
+            ->firstOrFail();
+
+        $this->assertSame($tenantB->id, $sessionB->tenant_id);
+        $this->assertSame($keyB->id, $sessionB->widget_key_id);
+        $this->assertSame($keyB->tenant_site_id, $sessionB->tenant_site_id);
+        $this->assertSame($tenantB->id, $sessionB->conversation->tenant_id);
+        $this->assertSame($sessionB->tenant_site_id, $sessionB->conversation->tenant_site_id);
 
         $this->postJson('/widget/v1/messages', [
             'body' => 'Tell me the Tenant A secret process',
@@ -529,6 +549,8 @@ class AiOrchestrationTest extends TestCase
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$tokenB,
         ])->assertOk();
+
+        $this->assertSame(0, Lead::withoutGlobalScopes()->where('tenant_id', $tenantB->id)->count());
 
         $tenantBKnowledge = app(\App\Contracts\Knowledge\KnowledgeRetrievalContract::class)
             ->searchPublished($tenantB, 'Tenant A secret process', 5);
@@ -566,7 +588,11 @@ class AiOrchestrationTest extends TestCase
             'Authorization' => 'Bearer '.$tokenA,
         ])->assertOk();
 
-        $this->assertSame(1, Lead::withoutGlobalScopes()->where('tenant_id', $tenantA->id)->count());
+        $leadA = Lead::withoutGlobalScopes()->where('tenant_id', $tenantA->id)->firstOrFail();
+        $conversationA = Conversation::withoutGlobalScopes()->where('tenant_id', $tenantA->id)->firstOrFail();
+
+        $this->assertSame($conversationA->id, $leadA->conversation_id);
+        $this->assertSame($conversationA->tenant_site_id, $leadA->tenant_site_id);
         $this->assertSame(0, Lead::withoutGlobalScopes()->where('tenant_id', $tenantB->id)->count());
     }
 

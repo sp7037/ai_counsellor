@@ -21,7 +21,7 @@
 
 - **Human / handoff_requested:** no AI provider calls for visitor messages
 - **AI resume:** explicit transition via `ConversationHandoffService::release()` or admin action
-- **Provider history:** visitor + assistant + counsellor messages (counsellor prefixed `[Human counsellor]` in prompt builder); system fallbacks and internal notes excluded
+- **Provider history:** visitor + user-visible assistant continuity + successful assistant + counsellor messages (counsellor prefixed `[Human counsellor]` in prompt builder); internal system messages and notes excluded
 
 ### Message sender classification
 

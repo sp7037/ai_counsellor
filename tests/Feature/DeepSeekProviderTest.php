@@ -166,12 +166,19 @@ class DeepSeekProviderTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
 
-        $this->assertSame('system', $response->json('reply.role'));
+        $this->assertSame('assistant', $response->json('reply.role'));
+        $this->assertStringNotContainsStringIgnoringCase('deepseek', (string) $response->json('reply.body'));
+        $this->assertStringNotContainsStringIgnoringCase('api key', (string) $response->json('reply.body'));
         $this->assertDatabaseHas('ai_runs', [
             'provider' => 'deepseek',
             'model' => 'deepseek-v4-flash',
             'status' => AiRunStatus::Failed->value,
             'error_category' => AiErrorCategory::Auth->value,
+            'message_id' => null,
+        ]);
+        $this->assertDatabaseHas('messages', [
+            'uuid' => $response->json('reply.uuid'),
+            'role' => 'assistant',
         ]);
 
         Http::assertNothingSent();

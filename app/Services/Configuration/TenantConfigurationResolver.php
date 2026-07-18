@@ -13,8 +13,8 @@ class TenantConfigurationResolver
 {
     public function settings(Tenant $tenant): TenantSettings
     {
-        return TenantSettings::query()->firstOrCreate(
-            ['tenant_id' => $tenant->id],
+        return $tenant->settings()->firstOrCreate(
+            [],
             [
                 'display_name' => $tenant->name,
                 'assistant_name' => null,
@@ -31,8 +31,8 @@ class TenantConfigurationResolver
 
     public function widgetSettings(Tenant $tenant): TenantWidgetSettings
     {
-        return TenantWidgetSettings::query()->firstOrCreate(
-            ['tenant_id' => $tenant->id],
+        return $tenant->widgetSettings()->firstOrCreate(
+            [],
             [
                 'welcome_message' => (string) config('widget.default_welcome_message', 'Hello! I am your AI counsellor. Ask me about services, admission, eligibility, fees, documents, or counselling support.'),
                 'offline_message' => 'We are currently offline. Leave your details and we will get back to you.',
@@ -46,17 +46,15 @@ class TenantConfigurationResolver
 
     public function ensureDefaultOfficeHours(Tenant $tenant): void
     {
-        if ($tenant->officeHours()->exists()) {
-            return;
-        }
-
         foreach (DayOfWeek::cases() as $day) {
-            $tenant->officeHours()->create([
-                'day_of_week' => $day->value,
-                'opens_at' => '09:00:00',
-                'closes_at' => '18:00:00',
-                'is_closed' => in_array($day, [DayOfWeek::Sunday], true),
-            ]);
+            $tenant->officeHours()->firstOrCreate(
+                ['day_of_week' => $day->value],
+                [
+                    'opens_at' => '09:00:00',
+                    'closes_at' => '18:00:00',
+                    'is_closed' => in_array($day, [DayOfWeek::Sunday], true),
+                ],
+            );
         }
     }
 }

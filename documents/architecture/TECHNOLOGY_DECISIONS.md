@@ -158,7 +158,7 @@ D:\php83\php.exe artisan serve --host=127.0.0.1 --port=8000
 | Secrets | Tenant key encrypted at rest; explicit `credential_mode` controls platform fallback (ADR-002) |
 | Idempotency | Mandatory server-side key; tenant-scoped `ai_runs.request_uuid`; visitor message linkage |
 | Usage logging | `ai_runs` table stores status, latency, token usage, `credential_source`, `attempt_number` |
-| Widget integration | `/widget/v1/messages` now returns assistant/system fallback based on orchestrator result |
+| Widget integration | `/widget/v1/messages` returns assistant output on success and a separate safe assistant continuity message on provider failure; internal system messages remain non-conversational |
 | Dependencies | No new Composer/NPM packages |
 
 **Test suite:** 162 tests, 455 assertions (Module 6 adds platform control plane authorization, tenant ops, AI monitoring, usage, audit, and secret-leakage suites).

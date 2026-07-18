@@ -22,6 +22,7 @@ class TenantSiteService
         private readonly TenantSiteLimitService $limits,
         private readonly TenantSiteDomainService $domains,
         private readonly TenantSiteBackfillService $backfill,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
     /**
@@ -148,14 +149,7 @@ class TenantSiteService
     public function resolveForWidgetKey(\App\Models\WidgetKey $widgetKey): TenantSite
     {
         if ($widgetKey->tenant_site_id !== null) {
-            $site = TenantSite::query()
-                ->withoutGlobalScopes()
-                ->where('tenant_id', $widgetKey->tenant_id)
-                ->find($widgetKey->tenant_site_id);
-
-            if ($site !== null) {
-                return $site;
-            }
+            return $this->siteOwnership->resolve($widgetKey->tenant, $widgetKey->tenant_site_id);
         }
 
         return $this->backfill->ensureDefaultSite($widgetKey->tenant);

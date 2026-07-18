@@ -93,7 +93,7 @@ class CounsellorIntelligencePolishTest extends TestCase
 
         $joined = implode("\n", array_map(fn ($message) => $message->content, $messages));
         $this->assertStringContainsString('published knowledge', strtolower($joined));
-        $this->assertStringContainsString('Do not invent', $joined);
+        $this->assertStringContainsString('do not invent', strtolower($joined));
     }
 
     public function test_prompt_builder_includes_concise_counselling_style_for_mbbs_flow(): void

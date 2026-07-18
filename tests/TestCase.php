@@ -8,11 +8,13 @@ use App\Enums\Tenancy\TenantStatus;
 use App\Enums\Widget\TenantDomainStatus;
 use App\Enums\Widget\WidgetKeyStatus;
 use App\Models\Plan;
+use App\Models\Conversation;
 use App\Models\Subscription;
 use App\Models\Tenant;
 use App\Models\TenantAiConfig;
 use App\Models\TenantMembership;
 use App\Models\User;
+use App\Models\Visitor;
 use App\Models\WidgetKey;
 use App\Services\AI\TenantAiConfigService;
 use App\Services\Billing\SubscriptionLifecycleService;
@@ -94,6 +96,10 @@ abstract class TestCase extends BaseTestCase
         app(TenantContext::class)->enforceIsolation();
 
         app(\App\Services\Tenancy\TenantSiteBackfillService::class)->backfillTenant($result['tenant']);
+        $configuration = app(\App\Services\Configuration\TenantConfigurationResolver::class);
+        $configuration->settings($result['tenant']);
+        $configuration->widgetSettings($result['tenant']);
+        $configuration->ensureDefaultOfficeHours($result['tenant']);
         $defaultSite = $result['tenant']->sites()->where('is_default', true)->first();
 
         $key = $result['tenant']->widgetKeys()->create([
@@ -133,6 +139,23 @@ abstract class TestCase extends BaseTestCase
         return (string) $this->postJson('/widget/v1/session', ['widget_key' => $key->public_key], [
             'Origin' => 'http://127.0.0.1:8000',
         ])->json('session_token');
+    }
+
+    protected function createTestConversation(Tenant $tenant, array $attributes = []): Conversation
+    {
+        $visitor = Visitor::query()->create([
+            'tenant_id' => $tenant->id,
+            'fingerprint_hash' => hash('sha256', 'test-visitor-'.str()->uuid()),
+        ]);
+
+        return Conversation::query()->create(array_merge([
+            'tenant_id' => $tenant->id,
+            'visitor_id' => $visitor->id,
+            'channel' => 'widget',
+            'status' => 'open',
+            'mode' => 'ai',
+            'started_at' => now(),
+        ], $attributes));
     }
 
     protected function configureTenantAi(

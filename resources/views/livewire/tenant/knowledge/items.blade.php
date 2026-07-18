@@ -140,7 +140,7 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
 
     public function saveDraft(KnowledgeItemService $service): void
     {
-        $item = KnowledgeItem::query()->where('uuid', $this->selectedUuid)->firstOrFail();
+        $item = $this->findItemOrAbort($this->selectedUuid);
         $this->authorize('update', $item);
         $this->validate([
             'editTitle' => ['required', 'string', 'max:200'],
@@ -154,14 +154,14 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
 
     public function publish(KnowledgeItemService $service): void
     {
-        $item = KnowledgeItem::query()->where('uuid', $this->selectedUuid)->firstOrFail();
+        $item = $this->findItemOrAbort($this->selectedUuid);
         $this->authorize('publish', $item);
         $service->publish($item, auth()->user());
     }
 
     public function publishItem(string $uuid, KnowledgeItemService $service): void
     {
-        $item = KnowledgeItem::query()->where('uuid', $uuid)->firstOrFail();
+        $item = $this->findItemOrAbort($uuid);
         $this->authorize('publish', $item);
         $service->publish($item, auth()->user());
 
@@ -174,14 +174,14 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
 
     public function archive(KnowledgeItemService $service): void
     {
-        $item = KnowledgeItem::query()->where('uuid', $this->selectedUuid)->firstOrFail();
+        $item = $this->findItemOrAbort($this->selectedUuid);
         $this->authorize('archive', $item);
         $service->archive($item, auth()->user());
     }
 
     public function deleteItem(string $uuid, KnowledgeItemService $service): void
     {
-        $item = KnowledgeItem::query()->where('uuid', $uuid)->firstOrFail();
+        $item = $this->findItemOrAbort($uuid);
         $this->authorize('delete', $item);
         $service->deleteItem($item, auth()->user());
 
@@ -193,6 +193,17 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
         if ($this->selectedUuid === $uuid) {
             $this->reset('selectedUuid', 'editTitle', 'editBody');
         }
+    }
+
+    private function findItemOrAbort(string $uuid): KnowledgeItem
+    {
+        $item = KnowledgeItem::query()->where('uuid', $uuid)->first();
+
+        if ($item === null) {
+            abort(404);
+        }
+
+        return $item;
     }
 
     public function bulkDeleteSelected(KnowledgeItemService $service): void

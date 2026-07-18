@@ -330,7 +330,7 @@ class ChatLeadExtractionService
             ->filter(fn ($body) => is_string($body) && trim($body) !== '')
             ->implode(' '));
 
-        if ($this->hasCounsellingIntent(['programme_interest' => 'CMS ED'], $text)) {
+        if ($this->hasCounsellingIntent([], $text)) {
             return true;
         }
 

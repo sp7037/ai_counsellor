@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Tenancy\TenantRole;
 use App\Models\Service;
 use App\Services\Tenancy\TenantContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -64,7 +65,7 @@ class ConfigurationIsolationTest extends TestCase
 
     public function test_livewire_service_create_sets_tenant_id_without_preloaded_context(): void
     {
-        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember();
+        ['tenant' => $tenant, 'user' => $user] = $this->createTenantWithMember(role: TenantRole::Owner);
 
         app(TenantContext::class)->clear();
         $this->actingAs($user);

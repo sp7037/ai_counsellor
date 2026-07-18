@@ -200,10 +200,11 @@ class TenantSiteTest extends TestCase
         $this->postJson('/widget/v1/leads', [
             'full_name' => 'Site Lead',
             'mobile' => '9876543210',
+            'capture_event_uuid' => (string) str()->uuid(),
         ], [
             'Authorization' => 'Bearer '.$token,
             'Origin' => 'http://127.0.0.1:8000',
-        ])->assertCreated();
+        ])->assertOk();
 
         $lead = Lead::query()->where('tenant_id', $tenant->id)->where('full_name', 'Site Lead')->first();
 
@@ -299,9 +300,15 @@ class TenantSiteTest extends TestCase
 
         app(TenantSiteCounsellorService::class)->assign($siteA, $counsellor, $owner);
 
+        $visitor = \App\Models\Visitor::query()->create([
+            'tenant_id' => $tenant->id,
+            'fingerprint_hash' => hash('sha256', 'site-visibility-visitor'),
+        ]);
+
         Conversation::query()->create([
             'tenant_id' => $tenant->id,
             'tenant_site_id' => $siteA->id,
+            'visitor_id' => $visitor->id,
             'channel' => 'widget',
             'status' => 'open',
             'mode' => 'ai',
@@ -311,6 +318,7 @@ class TenantSiteTest extends TestCase
         Conversation::query()->create([
             'tenant_id' => $tenant->id,
             'tenant_site_id' => $siteB->id,
+            'visitor_id' => $visitor->id,
             'channel' => 'widget',
             'status' => 'open',
             'mode' => 'ai',

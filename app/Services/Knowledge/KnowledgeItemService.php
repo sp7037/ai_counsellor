@@ -13,6 +13,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
 use App\Services\Billing\EntitlementResolver;
+use App\Services\Tenancy\TenantSiteOwnershipService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -22,6 +23,7 @@ class KnowledgeItemService
         private readonly KnowledgeContentSanitizer $sanitizer,
         private readonly AuditLogger $auditLogger,
         private readonly EntitlementResolver $entitlements,
+        private readonly TenantSiteOwnershipService $siteOwnership,
     ) {}
 
     public function createDraft(Tenant $tenant, array $data, User $actor): KnowledgeItem
@@ -38,10 +40,14 @@ class KnowledgeItemService
 
         $title = $this->sanitizer->title($data['title'] ?? null);
         $body = $this->sanitizer->body($data['body'] ?? null);
+        $site = isset($data['tenant_site_id'])
+            ? $this->siteOwnership->resolve($tenant, (int) $data['tenant_site_id'])
+            : null;
 
-        return DB::transaction(function () use ($tenant, $data, $actor, $title, $body): KnowledgeItem {
+        return DB::transaction(function () use ($tenant, $data, $actor, $title, $body, $site): KnowledgeItem {
             $item = KnowledgeItem::query()->create([
                 'tenant_id' => $tenant->id,
+                'tenant_site_id' => $site?->id,
                 'type' => KnowledgeItemType::from((string) $data['type'])->value,
                 'status' => KnowledgeItemStatus::Draft->value,
                 'locale' => $data['locale'] ?? $tenant->locale ?? 'en',
@@ -71,7 +77,11 @@ class KnowledgeItemService
             throw ValidationException::withMessages(['body' => 'Archived items cannot be edited.']);
         }
 
-        return DB::transaction(function () use ($item, $data, $actor): KnowledgeItem {
+        $site = array_key_exists('tenant_site_id', $data) && $data['tenant_site_id'] !== null
+            ? $this->siteOwnership->resolve($item->tenant, (int) $data['tenant_site_id'])
+            : null;
+
+        return DB::transaction(function () use ($item, $data, $actor, $site): KnowledgeItem {
             $before = ['draft_title' => $item->draft_title, 'draft_body' => mb_substr((string) $item->draft_body, 0, 200)];
 
             $item->update([
@@ -82,6 +92,7 @@ class KnowledgeItemService
                 'course_id' => $data['course_id'] ?? $item->course_id,
                 'institution_id' => $data['institution_id'] ?? $item->institution_id,
                 'location_id' => $data['location_id'] ?? $item->location_id,
+                'tenant_site_id' => array_key_exists('tenant_site_id', $data) ? $site?->id : $item->tenant_site_id,
                 'updated_by' => $actor->id,
                 'status' => KnowledgeItemStatus::Draft->value,
             ]);
