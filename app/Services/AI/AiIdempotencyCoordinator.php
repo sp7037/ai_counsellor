@@ -275,6 +275,18 @@ class AiIdempotencyCoordinator
             return ['reply' => $run->message];
         }
 
+        $deterministicReply = Message::query()
+            ->where('tenant_id', $tenant->id)
+            ->where('conversation_id', $visitorMessage->conversation_id)
+            ->where('role', MessageRole::Assistant->value)
+            ->where('metadata->type', 'conversational_intent')
+            ->where('metadata->triggering_message_uuid', $visitorMessage->uuid)
+            ->first();
+
+        if ($deterministicReply !== null) {
+            return ['reply' => $deterministicReply];
+        }
+
         return null;
     }
 

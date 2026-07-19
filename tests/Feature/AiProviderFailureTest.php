@@ -69,7 +69,7 @@ class AiProviderFailureTest extends TestCase
         $token = $this->widgetSessionToken($key);
 
         $response = $this->postJson('/widget/v1/messages', [
-            'body' => 'hello',
+            'body' => 'What admission services are available?',
         ], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
@@ -167,7 +167,7 @@ class AiProviderFailureTest extends TestCase
         ]);
 
         $token = $this->widgetSessionToken($key);
-        $this->postJson('/widget/v1/messages', ['body' => 'hello'], [
+        $this->postJson('/widget/v1/messages', ['body' => 'What admission services are available?'], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
@@ -187,7 +187,7 @@ class AiProviderFailureTest extends TestCase
         ]);
 
         $token = $this->widgetSessionToken($key);
-        $this->postJson('/widget/v1/messages', ['body' => 'hello'], [
+        $this->postJson('/widget/v1/messages', ['body' => 'What admission services are available?'], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();

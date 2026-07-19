@@ -159,7 +159,7 @@ class DeepSeekProviderTest extends TestCase
         $token = $this->widgetSessionToken($key);
 
         $response = $this->postJson('/widget/v1/messages', [
-            'body' => 'hello',
+            'body' => 'What admission services are available?',
             'request_id' => (string) str()->uuid(),
         ], [
             'Origin' => 'http://127.0.0.1:8000',

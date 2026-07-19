@@ -52,6 +52,7 @@ class ConversationService
         private readonly BrowserLocationResolver $browserLocation,
         private readonly LeadMetadataUpdateService $leadMetadataUpdate,
         private readonly WidgetKnowledgeFallbackHelper $knowledgeFallback,
+        private readonly ConversationalIntentHandler $conversationalIntents,
     ) {}
 
     public function addVisitorMessage(WidgetSession $session, string $body, ?string $requestId = null): array
@@ -91,6 +92,16 @@ class ConversationService
         );
 
         if ($resolved['replay'] !== null) {
+            if ($this->isConversationalIntentReply($resolved['replay']['reply'])) {
+                return [
+                    'visitor_message' => $resolved['visitor_message'],
+                    'reply' => $resolved['replay']['reply'],
+                    'mode' => $conversation->mode->value,
+                    'handoff_prominent' => false,
+                    'show_location_chip' => false,
+                ];
+            }
+
             $conversation->refresh()->loadMissing('lead');
             $context = $this->contextBuilder->build($conversation);
             $counsellingAssessment = $this->counsellingFlow->assess($conversation, $body, $context);
@@ -120,6 +131,42 @@ class ConversationService
                 'reply' => null,
                 'mode' => $conversation->mode->value,
                 'handoff_prominent' => false,
+            ];
+        }
+
+        $conversationalResponse = $this->conversationalIntents->respond(
+            $session->tenant,
+            $session->site,
+            $body,
+        );
+
+        if ($conversationalResponse !== null) {
+            $reply = DB::transaction(function () use ($session, $conversation, $resolved, $conversationalResponse): Message {
+                $conversation->update([
+                    'last_message_at' => now(),
+                    'last_visitor_message_at' => now(),
+                ]);
+
+                return Message::query()->create([
+                    'tenant_id' => $session->tenant_id,
+                    'conversation_id' => $conversation->id,
+                    'role' => MessageRole::Assistant->value,
+                    'sender_display_name' => $conversationalResponse['sender_name'],
+                    'body' => $conversationalResponse['reply'],
+                    'metadata' => [
+                        'type' => 'conversational_intent',
+                        'intent' => $conversationalResponse['intent'],
+                        'triggering_message_uuid' => $resolved['visitor_message']->uuid,
+                    ],
+                ]);
+            });
+
+            return [
+                'visitor_message' => $resolved['visitor_message'],
+                'reply' => $reply,
+                'mode' => $conversation->fresh()->mode->value,
+                'handoff_prominent' => false,
+                'show_location_chip' => false,
             ];
         }
 
@@ -528,6 +575,11 @@ class ConversationService
         }
 
         return 'Our assistant is temporarily unavailable. Please try again shortly or contact our team.';
+    }
+
+    private function isConversationalIntentReply(Message $reply): bool
+    {
+        return ($reply->metadata['type'] ?? null) === 'conversational_intent';
     }
 
     /**

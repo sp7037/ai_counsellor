@@ -84,15 +84,15 @@ class WidgetGatewayTest extends TestCase
         $token = $session->json('session_token');
 
         $this->postJson('/widget/v1/messages', [
-            'body' => 'Hello there',
+            'body' => 'What admission services are available?',
         ], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk()
             ->assertJsonPath('reply.role', 'assistant')
-            ->assertJsonPath('reply.body', 'AI reply: Hello there');
+            ->assertJsonPath('reply.body', 'AI reply: What admission services are available?');
 
-        $this->assertDatabaseHas('messages', ['body' => 'Hello there']);
+        $this->assertDatabaseHas('messages', ['body' => 'What admission services are available?']);
     }
 
     public function test_multiple_messages_in_same_session_succeed(): void
