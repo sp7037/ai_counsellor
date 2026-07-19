@@ -54,4 +54,4 @@ Imports are tenant-owned. They create tenant-global knowledge unless a validated
 
 ## Database constraints and P1 work
 
-P0 enforces tenant/site ownership in services and retains existing single-column foreign keys. Composite database foreign keys such as `(tenant_id, tenant_site_id)` are deferred to P1 because existing nullable and legacy rows require a compatibility audit and staged data validation first. P1 should add compatible unique parent keys, audit every nullable row, validate existing data, and introduce composite constraints separately with rollback and production migration plans.
+P0 enforces tenant/site ownership in services. P1 now adds a read-only legacy audit and guarded composite database constraints for the justified direct relationships while preserving intentional null-site rows. The complete inventory, exclusions, deletion-policy rationale, rollback ordering, and MySQL/MariaDB pre-deployment requirements are documented in [TENANT_DB_INTEGRITY.md](TENANT_DB_INTEGRITY.md).

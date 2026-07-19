@@ -108,12 +108,13 @@ class TenantSiteOwnershipConstraintTest extends TestCase
         app(TenantContext::class)->clear();
         $key = WidgetKey::query()->forceCreate([
             'tenant_id' => $tenantA->id,
-            'tenant_site_id' => $siteB->id,
+            'tenant_site_id' => null,
             'public_key' => 'wk_poisoned_'.str()->random(20),
             'name' => 'Poisoned',
             'status' => 'active',
             'created_by' => $ownerA->id,
         ]);
+        $key->tenant_site_id = $siteB->id;
 
         $this->expectException(ValidationException::class);
         app(TenantSiteService::class)->resolveForWidgetKey($key);
