@@ -80,9 +80,9 @@ class WidgetKnowledgeFallbackHelper
             'When you cannot answer from published knowledge, reply professionally using this structure:',
             '1) One short opening line acknowledging their topic and that verified details are not in chat.',
             '2) Up to three bullet lines (•) with these EXACT contact options:',
-            '   • Email '.$this->email().' — the IRME Institute team will contact you within '.$this->responseTimeLabel().'.',
-            '   • WhatsApp '.$this->whatsapp().' for a quicker response.',
-            '   • For course admission queries, ask here or use the enquiry form: '.$this->inquiryFormUrl(),
+            '   • Contact our team by email; we aim to respond within '.$this->responseTimeLabel().': '.$this->email(),
+            '   • For a quicker response, contact us on WhatsApp: '.$this->whatsapp(),
+            '   • For course or admission questions, ask me here or use the enquiry form below: '.$this->inquiryFormUrl(),
             '3) One brief follow-up question on its own final line (for example, ask if they have a course-related question).',
             'Do not say "published knowledge does not list" without also giving the contact options above.',
         ]);
@@ -98,9 +98,9 @@ class WidgetKnowledgeFallbackHelper
 
         return implode("\n\n", [
             $opening,
-            '• Please email '.$this->email().' — the IRME Institute team will contact you within '.$this->responseTimeLabel().'.'
-                ."\n".'• For a quicker response, WhatsApp '.$this->whatsapp().'.'
-                ."\n".'• For course-related questions, ask me here or fill the enquiry form: '.$this->inquiryFormUrl(),
+            '• Contact our team by email; we aim to respond within '.$this->responseTimeLabel().': '.$this->email()
+                ."\n".'• For a quicker response, contact us on WhatsApp: '.$this->whatsapp()
+                ."\n".'• For course or admission questions, ask me here or use the enquiry form below: '.$this->inquiryFormUrl(),
             'Do you have a course or admission question I can help with here?',
         ]);
     }

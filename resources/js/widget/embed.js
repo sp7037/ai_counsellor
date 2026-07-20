@@ -45,11 +45,11 @@
         replyToastTimer: null,
         audioContext: null,
         teaserTimer: null,
+        launcherRevealTimer: null,
         cardTimer: null,
         cardReshowTimer: null,
         cardVisible: false,
         cardCollapsed: false,
-        visitorHasSentMessage: false,
         launcherConfigured: false,
     };
 
@@ -146,10 +146,10 @@
         @keyframes ac-badge-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
         #ac-widget-teaser { position: absolute; bottom: 13px; ${teaserHorizontal} max-width: 220px; padding: 8px 13px; border-radius: 999px; background: #ffffff; color: #0f172a; font-size: 12px; font-weight: 600; line-height: 1.2; box-shadow: 0 6px 20px rgba(0,0,0,.18); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transform: translateX(6px); pointer-events: none; transition: opacity .25s ease, transform .25s ease; }
         #ac-widget-teaser.visible { opacity: 1; transform: translateX(0); }
-        #ac-widget-panel { display: none; width: 340px; max-width: calc(100vw - 24px); height: 480px; margin-bottom: 12px; border-radius: 14px; overflow: hidden; background: #111827; color: #f9fafb; box-shadow: 0 12px 40px rgba(0,0,0,.35); flex-direction: column; transition: width .2s ease, height .2s ease; }
+        #ac-widget-panel { display: none; width: 340px; max-width: calc(100vw - 24px); height: 480px; margin-bottom: 12px; border-radius: 14px; overflow: hidden; background: #111827; color: #f9fafb; box-shadow: 0 12px 40px rgba(0,0,0,.35); box-sizing: border-box; flex-direction: column; transition: width .2s ease, height .2s ease; }
         #ac-widget-panel.open { display: flex; }
-        #ac-widget-panel.expanded { width: min(420px, calc(100vw - 24px)); height: min(640px, calc(100vh - 100px)); }
-        #ac-widget-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; background: #1f2937; border-bottom: 1px solid #374151; }
+        #ac-widget-panel.expanded { width: min(720px, calc(100vw - 40px)); height: min(80vh, calc(100vh - 100px)); }
+        #ac-widget-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; background: #1f2937; border-bottom: 1px solid #374151; }
         .ac-header-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
         #ac-widget-avatar { width: 30px; height: 30px; border-radius: 10px; border: 1px solid rgba(255,255,255,.16); background: linear-gradient(160deg, rgba(255,255,255,.16), rgba(255,255,255,.04)); box-shadow: 0 6px 20px rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; color: #e5e7eb; font-size: 12px; font-weight: 700; flex-shrink: 0; overflow: hidden; }
         #ac-widget-avatar img { width: 100%; height: 100%; object-fit: cover; display: none; }
@@ -158,7 +158,7 @@
         .ac-header-actions { display: flex; gap: 4px; flex-shrink: 0; }
         .ac-icon-btn { width: 30px; height: 30px; border: none; border-radius: 8px; background: transparent; color: #d1d5db; cursor: pointer; font-size: 16px; line-height: 1; }
         .ac-icon-btn:hover { background: #374151; color: #fff; }
-        #ac-widget-messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: #4b5563 transparent; }
+        #ac-widget-messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px; display: flex; flex-direction: column; gap: 8px; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: #4b5563 transparent; }
         #ac-widget-messages::-webkit-scrollbar { width: 6px; }
         #ac-widget-messages::-webkit-scrollbar-track { background: transparent; }
         #ac-widget-messages::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 999px; }
@@ -171,18 +171,20 @@
         .ac-msg-rich { display: flex; flex-direction: column; gap: 8px; }
         .ac-msg-lead { margin: 0; font-size: 13px; line-height: 1.55; color: inherit; }
         .ac-msg-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-        .ac-msg-list li { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 7px 9px; border-radius: 8px; background: rgba(15, 23, 42, 0.28); border-left: 3px solid ${primary}; font-size: 12.5px; line-height: 1.5; color: #e5e7eb; }
+        .ac-msg-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; margin: 0; padding: 7px 9px; border-radius: 8px; background: rgba(15, 23, 42, 0.28); border-left: 3px solid ${primary}; font-size: 12.5px; line-height: 1.5; color: #e5e7eb; }
         .ac-msg.counsellor .ac-msg-list li { background: rgba(6, 78, 59, 0.35); border-left-color: #34d399; color: #d1fae5; }
         .ac-msg-list li::before { content: "✓"; flex-shrink: 0; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: rgba(147, 197, 253, 0.18); color: #93c5fd; font-size: 10px; font-weight: 700; margin-top: 1px; }
         .ac-msg.counsellor .ac-msg-list li::before { background: rgba(52, 211, 153, 0.2); color: #6ee7b7; }
+        .ac-msg-list-content { min-width: 0; overflow-wrap: anywhere; word-break: normal; }
+        .ac-msg-action-item .ac-msg-list-content { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; box-sizing: border-box; }
         .ac-msg-followup { margin: 2px 0 0; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.22); font-size: 12.5px; line-height: 1.5; color: #cbd5e1; }
         .ac-msg.counsellor .ac-msg-followup { color: #a7f3d0; border-top-color: rgba(52, 211, 153, 0.25); }
         .ac-msg-highlight { color: #fde68a; font-weight: 600; background: rgba(245, 158, 11, 0.16); padding: 1px 5px; border-radius: 4px; white-space: nowrap; }
         .ac-msg-content a { text-decoration: none !important; color: inherit; }
-        .ac-msg a.ac-msg-link { display: inline-flex; align-items: center; gap: 5px; margin: 3px 6px 3px 0; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.25; text-decoration: none; word-break: normal; vertical-align: middle; transition: transform .15s ease, box-shadow .15s ease, background .15s ease, border-color .15s ease; box-shadow: 0 1px 4px rgba(0,0,0,.14); cursor: pointer; max-width: 100%; }
+        .ac-msg a.ac-msg-link { display: inline-flex; align-items: center; gap: 5px; margin: 3px 6px 3px 0; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.25; text-decoration: none; word-break: normal; vertical-align: middle; transition: transform .15s ease, box-shadow .15s ease, background .15s ease, border-color .15s ease; box-shadow: 0 1px 4px rgba(0,0,0,.14); cursor: pointer; max-width: 100%; min-width: 0; }
         .ac-msg a.ac-msg-link:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(0,0,0,.2); }
         .ac-msg-link-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px; font-size: 10px; font-weight: 700; flex-shrink: 0; background: rgba(255,255,255,.14); }
-        .ac-msg-link-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+        .ac-msg-link-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(220px, 100%); min-width: 0; }
         .ac-msg a.ac-msg-link-form { background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(5, 150, 105, 0.32) 100%); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.42); }
         .ac-msg a.ac-msg-link-form:hover { background: linear-gradient(135deg, rgba(16, 185, 129, 0.34) 0%, rgba(5, 150, 105, 0.42) 100%); color: #d1fae5; border-color: rgba(110, 231, 183, 0.55); }
         .ac-msg a.ac-msg-link-download { background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(217, 119, 6, 0.3) 100%); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.45); }
@@ -191,6 +193,10 @@
         .ac-msg a.ac-msg-link-external:hover { background: linear-gradient(135deg, rgba(37, 99, 235, 0.32) 0%, rgba(29, 78, 216, 0.4) 100%); color: #dbeafe; border-color: rgba(191, 219, 254, 0.55); }
         .ac-msg a.ac-msg-tel { display: inline-flex; align-items: center; gap: 4px; margin: 2px 4px 2px 0; padding: 4px 9px; border-radius: 999px; color: #86efac; text-decoration: none; font-weight: 600; font-size: 12px; background: rgba(34, 197, 94, 0.16); border: 1px solid rgba(134, 239, 172, 0.35); }
         .ac-msg a.ac-msg-tel:hover { color: #bbf7d0; background: rgba(34, 197, 94, 0.26); border-color: rgba(134, 239, 172, 0.5); }
+        .ac-msg a.ac-msg-email { display: inline-flex; align-items: center; margin: 2px 4px 2px 0; padding: 4px 9px; border-radius: 999px; color: #bfdbfe; text-decoration: none; font-weight: 600; font-size: 12px; background: rgba(37, 99, 235, 0.16); border: 1px solid rgba(147, 197, 253, 0.35); max-width: 100%; overflow-wrap: anywhere; }
+        .ac-msg a.ac-msg-email:hover { color: #dbeafe; background: rgba(37, 99, 235, 0.26); border-color: rgba(191, 219, 254, 0.5); }
+        .ac-msg-action-item .ac-msg-link, .ac-msg-action-item .ac-msg-tel, .ac-msg-action-item .ac-msg-email { display: inline-flex; align-self: flex-start; margin: 0; max-width: 100%; min-height: 40px; box-sizing: border-box; }
+        .ac-msg-action-item .ac-msg-tel { white-space: nowrap; }
         .ac-msg.visitor a.ac-msg-link { color: #fff; border-color: rgba(255,255,255,.35); }
         .ac-msg.visitor a.ac-msg-link-form { background: rgba(255,255,255,.18); }
         .ac-msg.visitor a.ac-msg-link-form:hover { background: rgba(255,255,255,.28); color: #fff; }
@@ -224,7 +230,8 @@
         #ac-widget-recovery { display: none; margin: 0 12px 8px; padding: 10px; border-radius: 10px; background: #1f2937; border: 1px solid #374151; font-size: 12px; color: #d1d5db; }
         #ac-widget-recovery p { margin: 0 0 8px; }
         #ac-widget-recovery button { border: none; border-radius: 8px; background: ${primary}; color: #fff; padding: 8px 12px; cursor: pointer; font-size: 12px; font-weight: 500; }
-        #ac-widget-form { display: grid; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid #374151; }
+        #ac-widget-form { display: grid; flex-shrink: 0; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid #374151; }
+        #ac-offline-form { flex-shrink: 0; }
         #ac-widget-input, #ac-offline-name, #ac-offline-email, #ac-offline-message { width: 100%; border: 1px solid #4b5563; background: #0f172a; color: #fff; border-radius: 10px; padding: 9px 10px; font-size: 13px; box-sizing: border-box; resize: none; }
         #ac-widget-input:focus { outline: 2px solid ${primary}33; border-color: ${primary}; }
         #ac-widget-send, #ac-offline-submit { border: none; border-radius: 10px; background: ${primary}; color: #fff; padding: 9px 12px; cursor: pointer; font-size: 13px; font-weight: 500; }
@@ -317,7 +324,7 @@
             #ac-widget-card.ac-compact #ac-widget-card-image-wrap { width: 120px; height: 116px; max-width: none; grid-area: unset; }
             #ac-widget-card.ac-compact #ac-widget-card-cta { grid-area: unset; border-radius: 11px; font-size: 10px; padding: 10px 8px; min-height: 0; }
             #ac-widget-panel.open { width: 100%; max-width: 100%; height: min(72vh, 560px); }
-            #ac-widget-panel.expanded.open { width: 100%; max-width: 100%; height: calc(100vh - 24px); margin-bottom: 8px; border-radius: 12px; }
+            #ac-widget-panel.expanded.open { width: 100%; max-width: 100%; height: calc(100vh - 92px); height: calc(100dvh - 92px); margin-bottom: 8px; border-radius: 12px; }
         }
     `;
     }
@@ -464,6 +471,13 @@
         }
     }
 
+    function clearLauncherRevealTimer() {
+        if (state.launcherRevealTimer) {
+            clearTimeout(state.launcherRevealTimer);
+            state.launcherRevealTimer = null;
+        }
+    }
+
     function escapeHtml(value) {
         return String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -537,8 +551,14 @@
 
     function shouldSuppressCardLauncher() {
         return state.open
-            || state.visitorHasSentMessage
             || launcherMode() !== 'card';
+    }
+
+    function clearCardReshowTimer() {
+        if (state.cardReshowTimer) {
+            clearTimeout(state.cardReshowTimer);
+            state.cardReshowTimer = null;
+        }
     }
 
     function hideCardLauncher() {
@@ -557,10 +577,7 @@
         state.cardCollapsed = true;
         persistCardCollapsed(true);
 
-        if (state.cardReshowTimer) {
-            clearTimeout(state.cardReshowTimer);
-            state.cardReshowTimer = null;
-        }
+        clearCardReshowTimer();
 
         if (state.cardTimer) {
             clearTimeout(state.cardTimer);
@@ -568,14 +585,20 @@
         }
 
         applyCardCompactState();
-
-        if (!shouldSuppressCardLauncher()) {
-            showCardLauncher();
-        }
     }
 
     function dismissCardLauncher() {
         collapseCardLauncher();
+        hideCardLauncher();
+
+        if (launcherMode() !== 'card') {
+            return;
+        }
+
+        state.cardReshowTimer = setTimeout(() => {
+            state.cardReshowTimer = null;
+            showCardLauncher();
+        }, cardSnoozeDelayMs());
     }
 
     function applyCardLauncherContent() {
@@ -669,6 +692,11 @@
             return;
         }
 
+        if (state.cardTimer) {
+            clearTimeout(state.cardTimer);
+            state.cardTimer = null;
+        }
+
         const card = document.getElementById('ac-widget-card');
         if (!card) {
             return;
@@ -684,6 +712,10 @@
         if (state.cardTimer) {
             clearTimeout(state.cardTimer);
             state.cardTimer = null;
+        }
+
+        if (state.cardReshowTimer) {
+            return;
         }
 
         if (shouldSuppressCardLauncher()) {
@@ -719,6 +751,8 @@
         }
 
         if (mode === 'disabled') {
+            clearLauncherRevealTimer();
+            clearCardReshowTimer();
             if (toggle) {
                 toggle.style.display = 'none';
             }
@@ -734,13 +768,17 @@
         }
 
         if (mode === 'circle') {
+            clearLauncherRevealTimer();
+            clearCardReshowTimer();
             hideCardLauncher();
-            setTimeout(() => {
+            state.launcherRevealTimer = setTimeout(() => {
+                state.launcherRevealTimer = null;
                 if (!state.open && !state.teaserDismissed && launcherMode() === 'circle') {
                     showTeaser(7000);
                 }
             }, 1200);
         } else if (mode === 'card') {
+            clearLauncherRevealTimer();
             hideTeaser();
             applyCardLauncherContent();
             if (state.cardVisible) {
@@ -759,6 +797,8 @@
 
         state.open = true;
         state.teaserDismissed = true;
+        clearLauncherRevealTimer();
+        clearCardReshowTimer();
         hideTeaser();
         hideCardLauncher();
         dismissReplyNotification();
@@ -919,14 +959,6 @@
                 return 'Download brochure';
             }
 
-            if (parsed.hostname.toLowerCase().includes('irme.in')) {
-                const page = fileName.replace(/\.php$/i, '').replace(/[-_]+/g, ' ').trim();
-
-                if (page) {
-                    return page.charAt(0).toUpperCase() + page.slice(1);
-                }
-            }
-
             return 'Open link';
         } catch {
             return 'Open link';
@@ -995,6 +1027,11 @@
         });
 
         html = html.replace(
+            /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+            (email) => `<a href="mailto:${encodeURIComponent(email)}" class="ac-msg-email">${email}</a>`,
+        );
+
+        html = html.replace(
             /\b(INR\s?[\d,]+(?:\.\d+)?|₹\s?[\d,]+(?:\.\d+)?)\b/gi,
             '<span class="ac-msg-highlight">$1</span>',
         );
@@ -1010,6 +1047,12 @@
         );
 
         return html;
+    }
+
+    function messageHasAction(text) {
+        return /https?:\/\//i.test(text)
+            || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(text)
+            || /(\+91[\s-]?[6-9]\d{9}|\+91[\s-]?\d{10}|\b[6-9]\d{9}\b)/.test(text);
     }
 
     function parseAssistantMessage(text) {
@@ -1059,7 +1102,8 @@
         if (parsed.bullets.length > 0) {
             html += '<ul class="ac-msg-list">';
             parsed.bullets.forEach((bullet) => {
-                html += `<li>${enrichInlineText(bullet)}</li>`;
+                const actionClass = messageHasAction(bullet) ? ' class="ac-msg-action-item"' : '';
+                html += `<li${actionClass}><div class="ac-msg-list-content">${enrichInlineText(bullet)}</div></li>`;
             });
             html += '</ul>';
         }
@@ -1780,7 +1824,6 @@
                 { uuid: data.visitor_message.uuid, role: 'visitor', body: data.visitor_message.body },
             );
             state.visitorMessageCount += 1;
-            state.visitorHasSentMessage = true;
             hideCardLauncher();
 
             if (typeof data.handoff_prominent === 'boolean') {
@@ -1923,6 +1966,54 @@
 
         subtle?.addEventListener('click', handler);
         prominent?.addEventListener('click', handler);
+    }
+
+    function showLauncherAfterMinimize() {
+        applyLauncherVisibility();
+
+        if (launcherMode() === 'card') {
+            clearCardReshowTimer();
+            showCardLauncher();
+        }
+    }
+
+    function minimizeWidgetPanel() {
+        const panel = document.getElementById('ac-widget-panel');
+        if (!panel) {
+            return;
+        }
+
+        state.open = false;
+        panel.classList.remove('open');
+        showLauncherAfterMinimize();
+    }
+
+    function syncExpandedControl(panel, button) {
+        panel.classList.toggle('expanded', state.expanded);
+        button.textContent = state.expanded ? '⤡' : '⤢';
+        button.setAttribute('aria-label', state.expanded ? 'Collapse chat' : 'Expand chat');
+    }
+
+    function toggleExpandedPanel(panel, button) {
+        const messages = messagesContainer();
+        const keepAtBottom = messages ? isNearBottom(messages) : true;
+        const previousScrollTop = messages?.scrollTop || 0;
+
+        state.expanded = !state.expanded;
+        syncExpandedControl(panel, button);
+        persistExpandedPreference();
+
+        requestAnimationFrame(() => {
+            if (!messages) {
+                return;
+            }
+
+            if (keepAtBottom) {
+                scrollToBottom(true);
+            } else {
+                messages.scrollTop = previousScrollTop;
+            }
+        });
     }
 
     // Fetch lightweight public chrome (branding + launcher + powered-by) on first render so the
@@ -2068,6 +2159,10 @@
 
         injectStyles(null);
         bindHandoffActions();
+        const expandButton = document.getElementById('ac-widget-expand');
+        if (expandButton) {
+            syncExpandedControl(panel, expandButton);
+        }
         document.getElementById('ac-widget-location-chip')?.addEventListener('click', () => {
             useBrowserLocation();
         });
@@ -2116,21 +2211,12 @@
             state.stickToBottom = isNearBottom(messagesEl);
         });
 
-        document.getElementById('ac-widget-expand')?.addEventListener('click', () => {
-            state.expanded = !state.expanded;
-            panel.classList.toggle('expanded', state.expanded);
-            document.getElementById('ac-widget-expand').textContent = state.expanded ? '⤡' : '⤢';
-            document.getElementById('ac-widget-expand').setAttribute('aria-label', state.expanded ? 'Collapse chat' : 'Expand chat');
-            persistExpandedPreference();
-            scrollToBottom(true);
+        expandButton?.addEventListener('click', () => {
+            toggleExpandedPanel(panel, expandButton);
         });
 
         document.getElementById('ac-widget-minimize')?.addEventListener('click', () => {
-            state.open = false;
-            panel.classList.remove('open');
-            if (launcherMode() === 'card' && !state.visitorHasSentMessage) {
-                showCardLauncher();
-            }
+            minimizeWidgetPanel();
         });
 
         document.getElementById('ac-widget-new-chat')?.addEventListener('click', async () => {
@@ -2139,8 +2225,7 @@
 
         toggle.addEventListener('click', async () => {
             if (state.open) {
-                state.open = false;
-                panel.classList.remove('open');
+                minimizeWidgetPanel();
 
                 return;
             }

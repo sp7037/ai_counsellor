@@ -24,6 +24,10 @@ class WidgetKnowledgeFallbackHelperTest extends TestCase
         $this->assertStringContainsString('7037444888', $reply);
         $this->assertStringContainsString('https://irme.in/enquiry.php', $reply);
         $this->assertStringContainsString('2 hours', $reply);
+        $this->assertStringContainsString('Contact our team by email; we aim to respond within', $reply);
+        $this->assertStringContainsString('For a quicker response, contact us on WhatsApp:', $reply);
+        $this->assertStringContainsString('use the enquiry form below:', $reply);
+        $this->assertStringNotContainsString('IRME Institute team', $reply);
     }
 
     public function test_enhance_reply_replaces_unhelpful_no_knowledge_answer(): void
