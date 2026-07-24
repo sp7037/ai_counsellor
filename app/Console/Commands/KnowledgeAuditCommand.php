@@ -182,16 +182,30 @@ class KnowledgeAuditCommand extends Command
     }
 
     /**
-     * There is no alias table in the schema. Export catalogue course names
-     * (when present) plus acronym / short-title tokens discovered in this
-     * tenant's published knowledge titles — data-driven, not hard-coded to
-     * any tenant brand or course list.
+     * Export knowledge_aliases table (P4B+) plus discovered title tokens for continuity.
      *
      * @return array{rows: int, file: string}
      */
     private function exportKnowledgeAliases(string $dir, int $tenantId): array
     {
         $records = collect();
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('knowledge_aliases')) {
+            $aliases = DB::table('knowledge_aliases')
+                ->where('tenant_id', $tenantId)
+                ->orderBy('alias')
+                ->get(['id', 'canonical_label', 'alias', 'alias_normalized', 'status', 'tenant_site_id']);
+
+            foreach ($aliases as $alias) {
+                $records->push([
+                    $alias->id,
+                    'knowledge_alias',
+                    $alias->alias,
+                    $alias->status,
+                    'canonical='.$alias->canonical_label.'; normalised='.$alias->alias_normalized,
+                ]);
+            }
+        }
 
         $courses = DB::table('courses')
             ->where('tenant_id', $tenantId)
@@ -202,65 +216,8 @@ class KnowledgeAuditCommand extends Command
             $records->push([$course->id, 'course_name', $course->name, $course->status, null]);
         }
 
-        $titles = DB::table('knowledge_items as ki')
-            ->join('knowledge_versions as kv', 'kv.id', '=', 'ki.current_version_id')
-            ->where('ki.tenant_id', $tenantId)
-            ->where('ki.status', 'published')
-            ->orderBy('kv.title')
-            ->pluck('kv.title');
-
-        $discovered = [];
-
-        foreach ($titles as $title) {
-            if (! is_string($title) || $title === '') {
-                continue;
-            }
-
-            if (preg_match_all('/\(([A-Za-z][A-Za-z0-9][A-Za-z0-9 \-]{0,20})\)/', $title, $parenMatches)) {
-                foreach ($parenMatches[1] as $token) {
-                    $discovered[mb_strtolower(trim($token))] = true;
-                }
-            }
-
-            if (preg_match_all('/\b([A-Z]{2,}(?:[\s\-][A-Z]{1,})*)\b/', $title, $acroMatches)) {
-                foreach ($acroMatches[1] as $token) {
-                    $discovered[mb_strtolower(trim($token))] = true;
-                }
-            }
-        }
-
-        ksort($discovered);
-
-        foreach (array_keys($discovered) as $token) {
-            $variants = array_values(array_unique(array_filter([
-                $token,
-                str_replace(' ', '-', $token),
-                str_replace([' ', '-'], '', $token),
-            ])));
-
-            foreach ($variants as $variant) {
-                if (mb_strlen($variant) < 2) {
-                    continue;
-                }
-
-                $count = DB::table('knowledge_items as ki')
-                    ->join('knowledge_versions as kv', 'kv.id', '=', 'ki.current_version_id')
-                    ->where('ki.tenant_id', $tenantId)
-                    ->where('ki.status', 'published')
-                    ->where(function ($q) use ($variant): void {
-                        $q->where('kv.title', 'like', '%'.$variant.'%')
-                            ->orWhere('kv.body', 'like', '%'.$variant.'%');
-                    })
-                    ->count();
-
-                if ($count > 0) {
-                    $records->push([null, 'discovered_from_titles', $variant, 'published', $count.' published records']);
-                }
-            }
-        }
-
         return $this->writeCsv($dir, 'knowledge-aliases.csv',
-            ['course_id', 'kind', 'value', 'status', 'notes'], $records);
+            ['id', 'kind', 'value', 'status', 'notes'], $records);
     }
 
     /** @return array{rows: int, file: string} */

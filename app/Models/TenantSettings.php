@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'human_transfer_enabled',
     'human_transfer_label',
     'human_transfer_message',
+    'metadata',
 ])]
 class TenantSettings extends Model
 {
@@ -36,6 +37,7 @@ class TenantSettings extends Model
             'ai_disclosure_enabled' => 'boolean',
             'human_transfer_enabled' => 'boolean',
             'supported_locales' => 'array',
+            'metadata' => 'array',
         ];
     }
 

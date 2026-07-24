@@ -64,6 +64,11 @@ class KnowledgeItem extends Model
         return $this->hasMany(KnowledgeVersion::class);
     }
 
+    public function aliases(): HasMany
+    {
+        return $this->hasMany(KnowledgeAlias::class);
+    }
+
     public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class);

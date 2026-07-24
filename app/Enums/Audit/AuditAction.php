@@ -67,6 +67,13 @@ enum AuditAction: string
     case KnowledgeDeleted = 'knowledge.deleted';
     case KnowledgeSourceUploaded = 'knowledge.source_uploaded';
     case KnowledgeSourceRemoved = 'knowledge.source_removed';
+    case KnowledgeAliasCreated = 'knowledge.alias_created';
+    case KnowledgeAliasUpdated = 'knowledge.alias_updated';
+    case KnowledgeAliasDeleted = 'knowledge.alias_deleted';
+    case KnowledgeExported = 'knowledge.exported';
+    case KnowledgeQuestionReviewed = 'knowledge.question_reviewed';
+    case KnowledgeDraftFromQuestion = 'knowledge.draft_from_question';
+    case CounsellorSettingsUpdated = 'counsellor.settings_updated';
     case FeeCreated = 'fee.created';
     case FeeUpdated = 'fee.updated';
     case FeeArchived = 'fee.archived';
@@ -201,6 +208,13 @@ enum AuditAction: string
             self::KnowledgeDeleted => 'Knowledge deleted',
             self::KnowledgeSourceUploaded => 'Knowledge source uploaded',
             self::KnowledgeSourceRemoved => 'Knowledge source removed',
+            self::KnowledgeAliasCreated => 'Knowledge alias created',
+            self::KnowledgeAliasUpdated => 'Knowledge alias updated',
+            self::KnowledgeAliasDeleted => 'Knowledge alias deleted',
+            self::KnowledgeExported => 'Knowledge exported',
+            self::KnowledgeQuestionReviewed => 'Knowledge question reviewed',
+            self::KnowledgeDraftFromQuestion => 'Knowledge draft created from question',
+            self::CounsellorSettingsUpdated => 'Counsellor settings updated',
             self::FeeCreated => 'Fee created',
             self::FeeUpdated => 'Fee updated',
             self::FeeArchived => 'Fee archived',

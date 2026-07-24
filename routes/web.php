@@ -98,6 +98,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
                     Volt::route('documents', 'tenant.knowledge.documents')->name('documents');
                     Volt::route('course-institutions', 'tenant.knowledge.course-institutions')->name('course-institutions');
                     Volt::route('import', 'tenant.knowledge.import')->name('import');
+                    Volt::route('inventory', 'tenant.knowledge.inventory')->name('inventory');
+                    Volt::route('aliases', 'tenant.knowledge.aliases')->name('aliases');
+                    Volt::route('health', 'tenant.knowledge.health')->name('health');
+                    Volt::route('unanswered', 'tenant.knowledge.unanswered')->name('unanswered');
+                    Volt::route('search-debugger', 'tenant.knowledge.search-debugger')->name('search-debugger');
+                    Volt::route('counsellor-settings', 'tenant.knowledge.counsellor-settings')->name('counsellor-settings');
+                    Volt::route('export', 'tenant.knowledge.export')->name('export');
+                    Route::get('export/download', \App\Http\Controllers\Tenant\KnowledgeExportDownloadController::class)
+                        ->name('export.download');
                     Route::get('import/template/{type}', KnowledgeImportTemplateController::class)
                         ->name('import.template');
                     Route::get('documents/{document}/download', KnowledgeDocumentDownloadController::class)

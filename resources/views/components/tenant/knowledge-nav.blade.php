@@ -2,7 +2,14 @@
     $tenant = $tenant ?? request()->route('tenant');
     $items = [
         ['label' => 'Overview', 'route' => 'tenant.knowledge.index', 'pattern' => 'tenant.knowledge.index'],
+        ['label' => 'Inventory', 'route' => 'tenant.knowledge.inventory', 'pattern' => 'tenant.knowledge.inventory'],
         ['label' => 'Knowledge items', 'route' => 'tenant.knowledge.items', 'pattern' => 'tenant.knowledge.items'],
+        ['label' => 'Aliases', 'route' => 'tenant.knowledge.aliases', 'pattern' => 'tenant.knowledge.aliases'],
+        ['label' => 'Health', 'route' => 'tenant.knowledge.health', 'pattern' => 'tenant.knowledge.health'],
+        ['label' => 'Unanswered', 'route' => 'tenant.knowledge.unanswered', 'pattern' => 'tenant.knowledge.unanswered'],
+        ['label' => 'Search debugger', 'route' => 'tenant.knowledge.search-debugger', 'pattern' => 'tenant.knowledge.search-debugger'],
+        ['label' => 'AI settings', 'route' => 'tenant.knowledge.counsellor-settings', 'pattern' => 'tenant.knowledge.counsellor-settings'],
+        ['label' => 'Export', 'route' => 'tenant.knowledge.export', 'pattern' => 'tenant.knowledge.export'],
         ['label' => 'Fees', 'route' => 'tenant.knowledge.fees', 'pattern' => 'tenant.knowledge.fees'],
         ['label' => 'Eligibility', 'route' => 'tenant.knowledge.eligibility', 'pattern' => 'tenant.knowledge.eligibility'],
         ['label' => 'Documents', 'route' => 'tenant.knowledge.documents', 'pattern' => 'tenant.knowledge.documents'],

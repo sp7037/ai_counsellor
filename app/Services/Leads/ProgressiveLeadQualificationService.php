@@ -838,6 +838,13 @@ class ProgressiveLeadQualificationService
     private function fieldEnabled(Tenant $tenant, string $field): bool
     {
         $cfg = $tenant->settings?->metadata['progressive_qualification'] ?? [];
+        $disabled = array_map('strval', (array) ($cfg['disabled_fields'] ?? []));
+        if (in_array($field, $disabled, true)) {
+            return false;
+        }
+
+        $requiredFields = array_map('strval', (array) ($cfg['required_fields'] ?? config('leads.progressive.required_fields', [])));
+        $optionalFields = array_map('strval', (array) ($cfg['optional_fields'] ?? config('leads.progressive.optional_fields', [])));
 
         $requiredMap = [
             'email' => (bool) ($cfg['email_required'] ?? config('leads.progressive.email_required', false)),
@@ -848,19 +855,18 @@ class ProgressiveLeadQualificationService
         ];
 
         $always = ['full_name', 'mobile'];
-        if (in_array($field, $always, true)) {
+        if (in_array($field, $always, true) || in_array($field, $requiredFields, true)) {
             return true;
         }
 
         if (array_key_exists($field, $requiredMap)) {
-            // Optional fields remain askable once when optional; required forces them.
-            $optional = config('leads.progressive.optional_fields', []);
-            if (in_array($field, $optional, true) || $requiredMap[$field]) {
+            if (in_array($field, $optionalFields, true) || $requiredMap[$field]) {
                 return true;
             }
         }
 
-        return in_array($field, config('leads.progressive.optional_fields', []), true)
+        return in_array($field, $optionalFields, true)
+            || in_array($field, config('leads.progressive.optional_fields', []), true)
             || in_array($field, config('leads.progressive.required_fields', []), true);
     }
 

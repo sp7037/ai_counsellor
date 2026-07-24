@@ -111,6 +111,12 @@ class AuthServiceProvider extends ServiceProvider
         Gate::define('manageTenantConfiguration', [TenantConfigurationPolicy::class, 'manage']);
         Gate::define('viewTenantKnowledge', [TenantKnowledgePolicy::class, 'viewAny']);
         Gate::define('manageTenantKnowledge', [TenantKnowledgePolicy::class, 'manage']);
+        Gate::define('viewKnowledgeDiagnostics', [TenantKnowledgePolicy::class, 'viewDiagnostics']);
+        Gate::define('exportTenantKnowledge', [TenantKnowledgePolicy::class, 'exportKnowledge']);
+        Gate::define('manageKnowledgeAliases', [TenantKnowledgePolicy::class, 'manageAliases']);
+        Gate::define('manageCounsellorSettings', [TenantKnowledgePolicy::class, 'manageCounsellorSettings']);
+        Gate::define('reviewUnansweredQuestions', [TenantKnowledgePolicy::class, 'reviewUnansweredQuestions']);
+        Gate::define('createDraftFromQuestion', [TenantKnowledgePolicy::class, 'createDraftFromQuestion']);
         Gate::define('viewTenantAiConfiguration', [TenantAiConfigPolicy::class, 'viewAny']);
         Gate::define('manageTenantLeads', fn (User $user, Tenant $tenant) => app(LeadPolicy::class)->viewAny($user, $tenant));
         Gate::define('workCounsellorLeads', fn (User $user, Tenant $tenant) => $user->tenantRoleFor($tenant)?->canWorkAssignedLeads() ?? false);

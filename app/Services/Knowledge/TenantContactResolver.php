@@ -30,27 +30,40 @@ class TenantContactResolver
     /**
      * @return array{email: ?string, whatsapp: ?string, inquiry_form_url: ?string, response_time: ?string}
      */
-    public function forTenant(Tenant $tenant): array
+    public function forTenant(Tenant $tenant, ?\App\Models\TenantSite $site = null): array
     {
+        $fromCounsellor = app(CounsellorSettingsService::class)->publicContactPayload($tenant, $site);
         $fromWidget = $this->fromWidgetSettings($tenant);
 
         return [
             'email' => $this->pickContact(
-                $fromWidget['email'] ?? null,
-                config('widget.knowledge_fallback.email'),
+                $fromCounsellor['email'] ?? null,
+                $this->pickContact(
+                    $fromWidget['email'] ?? null,
+                    config('widget.knowledge_fallback.email'),
+                ),
             ),
             'whatsapp' => $this->pickContact(
-                $fromWidget['whatsapp'] ?? null,
-                config('widget.knowledge_fallback.whatsapp'),
+                $fromCounsellor['whatsapp'] ?? null,
+                $this->pickContact(
+                    $fromWidget['whatsapp'] ?? null,
+                    config('widget.knowledge_fallback.whatsapp'),
+                ),
             ),
             'inquiry_form_url' => $this->pickContact(
-                $fromWidget['inquiry_form_url'] ?? null,
-                config('widget.knowledge_fallback.inquiry_form_url')
-                    ?: config('widget.inquiry_form.url'),
+                $fromCounsellor['inquiry_form_url'] ?? null,
+                $this->pickContact(
+                    $fromWidget['inquiry_form_url'] ?? null,
+                    config('widget.knowledge_fallback.inquiry_form_url')
+                        ?: config('widget.inquiry_form.url'),
+                ),
             ),
             'response_time' => $this->pickContact(
-                $fromWidget['response_time'] ?? null,
-                config('widget.knowledge_fallback.response_time'),
+                $fromCounsellor['response_time'] ?? null,
+                $this->pickContact(
+                    $fromWidget['response_time'] ?? null,
+                    config('widget.knowledge_fallback.response_time'),
+                ),
             ),
         ];
     }
