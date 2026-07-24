@@ -1,0 +1,961 @@
+<?php
+
+namespace App\Services\Leads;
+
+use App\Enums\Conversations\MessageRole;
+use App\Enums\Leads\LeadQualificationStatus;
+use App\Enums\Leads\LeadSource;
+use App\Models\Conversation;
+use App\Models\Lead;
+use App\Models\Message;
+use App\Models\Tenant;
+use App\Services\Knowledge\ConversationKnowledgeContextService;
+use App\Services\Knowledge\KnowledgeQueryUnderstanding;
+
+/**
+ * Progressive, tenant-safe lead qualification (P4C).
+ *
+ * Answer-first orchestration lives in ConversationService; this service owns
+ * activation, extraction merge, next-field selection, deterministic questions,
+ * asked-field bookkeeping, and provenance.
+ */
+class ProgressiveLeadQualificationService
+{
+    public const META_KEY = 'progressive_qualification';
+
+    public function __construct(
+        private readonly LeadNameGuard $nameGuard,
+        private readonly LeadMobileNormalizer $mobileNormalizer,
+        private readonly LeadIdentityResolver $identity,
+        private readonly LeadMetadataUpdateService $metadataUpdate,
+        private readonly LeadCreationService $creation,
+        private readonly ConversationKnowledgeContextService $knowledgeContext,
+    ) {}
+
+    public function isEnabled(?Tenant $tenant = null): bool
+    {
+        $settings = $tenant?->settings;
+        $override = is_array($settings?->metadata ?? null)
+            ? ($settings->metadata['progressive_qualification']['enabled'] ?? null)
+            : null;
+
+        if ($override !== null) {
+            return (bool) $override;
+        }
+
+        return (bool) config('leads.progressive.enabled', true);
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array{
+     *     active: bool,
+     *     activated: bool,
+     *     next_field: ?string,
+     *     next_question: ?string,
+     *     lead: ?Lead,
+     *     extracted: array<string, mixed>,
+     *     rejected: array<string, mixed>,
+     *     known_fields: list<string>,
+     *     missing_fields: list<string>,
+     *     contact_ready: bool,
+     *     invalid_mobile: bool
+     * }
+     */
+    public function processTurn(
+        Tenant $tenant,
+        Conversation $conversation,
+        string $visitorMessage,
+        ?Message $visitorMessageModel = null,
+        ?KnowledgeQueryUnderstanding $understanding = null,
+        array $options = [],
+    ): array {
+        $inactive = $this->resultSkeleton();
+
+        if (! $this->isEnabled($tenant)) {
+            return $inactive;
+        }
+
+        $extractedBundle = $this->extractFields($tenant, $conversation, $visitorMessage, $understanding);
+        $extracted = $extractedBundle['extracted'];
+        $rejected = $extractedBundle['rejected'];
+
+        $lead = $this->resolveLead($tenant, $conversation, $extracted, $visitorMessage);
+
+        if ($lead !== null && $extracted !== []) {
+            $lead = $this->mergeIntoLead($lead, $extracted, $visitorMessageModel, $options);
+            $conversation->refresh()->loadMissing('lead');
+            $lead = $conversation->lead ?? $lead;
+        }
+
+        if ($lead !== null && ($rejected['mobile'] ?? false)) {
+            $this->recordInvalidAttempt($lead, 'mobile', $visitorMessageModel);
+        }
+
+        $known = $this->knownFields($lead);
+        $missing = $this->missingFields($tenant, $known);
+        $activated = $this->shouldActivate(
+            $tenant,
+            $conversation,
+            $visitorMessage,
+            $understanding,
+            $extracted,
+            $options,
+            $lead,
+        );
+
+        if ($lead !== null && $activated) {
+            $this->markActivated($lead);
+            $lead = $lead->fresh() ?? $lead;
+        }
+
+        $nextField = null;
+        $nextQuestion = null;
+
+        if ($activated && $lead !== null) {
+            $nextField = $this->selectNextField($tenant, $lead, $conversation, $missing);
+            if ($nextField !== null) {
+                $style = $understanding?->languageStyle ?? $this->inferLanguageStyle($visitorMessage);
+                $nextQuestion = $this->questionForField($nextField, $style);
+            }
+        }
+
+        // Soft correction when mobile was invalid and that is the next logical field.
+        $invalidMobile = (bool) ($rejected['mobile'] ?? false);
+        if ($invalidMobile && $activated && $lead !== null) {
+            $style = $understanding?->languageStyle ?? $this->inferLanguageStyle($visitorMessage);
+            $nextField = 'mobile';
+            $nextQuestion = $this->invalidMobileQuestion($style);
+        }
+
+        if ($lead !== null && $this->isContactReady($tenant, $this->knownFields($lead))) {
+            $this->markContactReady($lead);
+            $lead = $lead->fresh() ?? $lead;
+        }
+
+        return [
+            'active' => $activated && $nextQuestion !== null,
+            'activated' => $activated,
+            'next_field' => $nextField,
+            'next_question' => $nextQuestion,
+            'lead' => $lead,
+            'extracted' => $extracted,
+            'rejected' => $rejected,
+            'known_fields' => $this->knownFields($lead),
+            'missing_fields' => $this->missingFields($tenant, $this->knownFields($lead)),
+            'contact_ready' => $lead !== null && $this->isContactReady($tenant, $this->knownFields($lead)),
+            'invalid_mobile' => $invalidMobile,
+        ];
+    }
+
+    /**
+     * Append a deterministic qualification question when eligible.
+     * Does not mark asked — callers must call markAskedIfEmitted after persistence.
+     *
+     * @param  array<string, mixed>  $assessment
+     */
+    public function applyToAssistantReply(
+        string $replyBody,
+        string $replyType,
+        array $assessment,
+        ?Lead $lead = null,
+        ?Message $assistantMessage = null,
+    ): string {
+        $question = trim((string) ($assessment['next_question'] ?? ''));
+        $field = $assessment['next_field'] ?? null;
+
+        if ($question === '' || $field === null) {
+            return $replyBody;
+        }
+
+        $skipTypes = config('leads.progressive.skip_question_on_reply_types', [
+            'clarification',
+            'conversational_intent',
+            'provider_unavailable',
+        ]);
+
+        if (in_array($replyType, $skipTypes, true)) {
+            return $replyBody;
+        }
+
+        $body = rtrim($replyBody);
+
+        if ($this->replyContainsQuestion($body, $question)) {
+            return $body;
+        }
+
+        return $body."\n\n".$question;
+    }
+
+    /**
+     * Mark asked only when the exact question text is present in the persisted reply.
+     */
+    public function markAskedIfEmitted(?Lead $lead, ?string $field, ?string $question, string $persistedBody, ?Message $assistantMessage = null): void
+    {
+        if ($lead === null || $field === null || $question === null || trim($question) === '') {
+            return;
+        }
+
+        if (! $this->replyContainsQuestion($persistedBody, $question)) {
+            return;
+        }
+
+        $this->markFieldAsked($lead, $field, $question, $assistantMessage);
+    }
+
+    /**
+     * Compatibility assessment shape used by WidgetContactCaptureHelper / ConversationService.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array{active: bool, next_field: ?string, next_question: ?string}
+     */
+    public function assessCompat(Conversation $conversation, array $context, ?KnowledgeQueryUnderstanding $understanding = null): array
+    {
+        $conversation->loadMissing(['tenant', 'lead']);
+        $tenant = $conversation->tenant;
+        if (! $tenant instanceof Tenant || ! $this->isEnabled($tenant)) {
+            return ['active' => false, 'next_field' => null, 'next_question' => null];
+        }
+
+        $lead = $conversation->lead;
+        $known = $this->knownFields($lead);
+        $missing = $this->missingFields($tenant, $known);
+
+        $activated = $this->isActivated($lead)
+            || $this->shouldActivate(
+                $tenant,
+                $conversation,
+                (string) ($context['latest_visitor_message'] ?? ''),
+                $understanding,
+                [],
+                ['knowledge_answered' => ! empty($context['knowledge_answered'])],
+                $lead,
+            );
+
+        if (! $activated) {
+            return ['active' => false, 'next_field' => null, 'next_question' => null];
+        }
+
+        $next = $this->selectNextField($tenant, $lead, $conversation, $missing);
+        if ($next === null) {
+            return ['active' => false, 'next_field' => null, 'next_question' => null];
+        }
+
+        $style = $understanding?->languageStyle ?? 'english';
+
+        return [
+            'active' => true,
+            'next_field' => $next,
+            'next_question' => $this->questionForField($next, $style),
+        ];
+    }
+
+    public function questionForField(string $field, string $languageStyle = 'english'): string
+    {
+        $roman = $languageStyle === 'roman_hindi';
+
+        return match ($field) {
+            'full_name' => $roman ? 'Aapka naam kya hai?' : 'May I know your name?',
+            'mobile' => $roman
+                ? 'Counsellor aapse kis mobile number par contact kare?'
+                : 'What mobile number can our team use to contact you?',
+            'location' => $roman ? 'Aap kis city se hain?' : 'Which city are you currently located in?',
+            'interested_entity' => $roman
+                ? 'Aap kis course ya service mein interested hain?'
+                : 'Which course or service are you interested in?',
+            'preferred_contact_time' => $roman
+                ? 'Aapke liye call ka preferred time kya hai?'
+                : 'What is your preferred time for a call?',
+            'email' => $roman
+                ? 'Aapka email address kya hai? (optional)'
+                : 'What email address can we use if needed?',
+            'start_timeline' => $roman
+                ? 'Aap kab shuru karna chahte hain?'
+                : 'When are you looking to get started?',
+            default => $roman ? 'Aapka naam kya hai?' : 'May I know your name?',
+        };
+    }
+
+    private function invalidMobileQuestion(string $languageStyle): string
+    {
+        return $languageStyle === 'roman_hindi'
+            ? 'Yeh number valid nahi lag raha. Please sahi mobile number share karein.'
+            : 'That does not look like a valid mobile number. Please share a valid contact number.';
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function shouldActivate(
+        Tenant $tenant,
+        Conversation $conversation,
+        string $visitorMessage,
+        ?KnowledgeQueryUnderstanding $understanding,
+        array $extracted,
+        array $options,
+        ?Lead $lead,
+    ): bool {
+        if ($this->isActivated($lead)) {
+            return true;
+        }
+
+        if (! empty($options['force_activate']) || ! empty($options['human_request'])) {
+            return (bool) config('leads.progressive.activate_on_human_request', true);
+        }
+
+        if (! empty($extracted['full_name']) || ! empty($extracted['mobile']) || ! empty($extracted['email'])) {
+            return true;
+        }
+
+        if ($understanding?->resolvedEntity) {
+            return true;
+        }
+
+        $substantiveIntents = array_intersect(
+            $understanding?->intents ?? [],
+            ['fee', 'eligibility', 'admission', 'duration', 'documents', 'location', 'centre', 'overview', 'intake'],
+        );
+        if ($substantiveIntents !== []) {
+            return true;
+        }
+
+        if (! empty($options['knowledge_answered']) && config('leads.progressive.activate_after_knowledge_answer', true)) {
+            return true;
+        }
+
+        if (! empty($extracted['programme_interest']) || ! empty($extracted['service_interest'])) {
+            return true;
+        }
+
+        $threshold = (int) config('leads.progressive.activation_visitor_messages', 1);
+        $visitorCount = $conversation->messages()->where('role', MessageRole::Visitor->value)->count();
+
+        return $visitorCount >= $threshold
+            && $this->chatExtractionLooksEngaged($visitorMessage);
+    }
+
+    private function chatExtractionLooksEngaged(string $message): bool
+    {
+        $lower = mb_strtolower($message);
+
+        return (bool) preg_match(
+            '/\b(fee|fees|admission|eligibility|brochure|course|apply|registration|duration|documents|counsellor|counselor)\b/u',
+            $lower,
+        );
+    }
+
+    /**
+     * @return array{extracted: array<string, mixed>, rejected: array<string, mixed>}
+     */
+    private function extractFields(
+        Tenant $tenant,
+        Conversation $conversation,
+        string $message,
+        ?KnowledgeQueryUnderstanding $understanding,
+    ): array {
+        $extracted = [];
+        $rejected = [];
+
+        $name = $this->nameGuard->extractFromMessage($message);
+        if ($name !== null) {
+            $extracted['full_name'] = $name;
+            $extracted['metadata']['field_provenance']['full_name'] = $this->provenance(
+                'deterministic_explicit',
+                0.92,
+                'visitor_declared',
+            );
+        }
+
+        $mobile = $this->mobileNormalizer->extractFromMessage($message);
+        if ($mobile['valid'] && $mobile['canonical'] !== null) {
+            $extracted['mobile'] = $mobile['canonical'];
+            $extracted['metadata']['field_provenance']['mobile'] = $this->provenance(
+                'deterministic_pattern',
+                0.95,
+                'visitor_declared',
+                ['display' => $mobile['raw'], 'masked' => $this->mobileNormalizer->mask($mobile['canonical'])],
+            );
+        } elseif ($mobile['rejection'] === 'invalid_format') {
+            $rejected['mobile'] = true;
+        }
+
+        if (preg_match('/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/', $message, $emailMatch)) {
+            $email = $this->identity->normalizeEmail($emailMatch[0]);
+            if ($email !== null) {
+                $extracted['email'] = $email;
+                $extracted['metadata']['field_provenance']['email'] = $this->provenance(
+                    'deterministic_pattern',
+                    0.95,
+                    'visitor_declared',
+                );
+            }
+        }
+
+        $residence = $this->extractExplicitResidence($message);
+        if ($residence !== null) {
+            $extracted['location'] = $residence;
+            $extracted['metadata']['city_state'] = $residence;
+            $extracted['metadata']['location_provenance'] = 'visitor_declared_residence';
+            $extracted['metadata']['field_provenance']['location'] = $this->provenance(
+                'deterministic_explicit',
+                0.9,
+                'visitor_declared_residence',
+            );
+        } elseif ($understanding?->detectedLocation) {
+            $city = $understanding->detectedLocation;
+            $extracted['metadata']['requested_service_location'] = $city;
+            $extracted['metadata']['location_provenance'] = 'requested_service_location';
+            $extracted['metadata']['field_provenance']['requested_service_location'] = $this->provenance(
+                'p4b_location_context',
+                0.55,
+                'requested_service_location',
+            );
+            // Do not set lead.location from availability questions alone.
+        }
+
+        if ($understanding?->resolvedEntity && ! $understanding->isAmbiguous()) {
+            $extracted['programme_interest'] = $understanding->resolvedEntity;
+            $extracted['service_interest'] = $understanding->resolvedEntity;
+            $extracted['metadata']['field_provenance']['interested_entity'] = $this->provenance(
+                'p4b_entity_context',
+                max(0.7, (float) $understanding->entityConfidence),
+                'p4b_entity_context',
+            );
+        } else {
+            $knowledgeCtx = $this->knowledgeContext->get($conversation);
+            $activeEntity = trim((string) ($knowledgeCtx['active_entity'] ?? ''));
+            if ($activeEntity !== '') {
+                $extracted['programme_interest'] = $activeEntity;
+                $extracted['service_interest'] = $activeEntity;
+                $extracted['metadata']['field_provenance']['interested_entity'] = $this->provenance(
+                    'p4b_entity_context',
+                    0.75,
+                    'conversation_context',
+                );
+            }
+        }
+
+        if (preg_match('/\b(?:preferred\s+time|call\s+me\s+(?:at|after|before)|morning|evening|afternoon)\b/iu', $message, $timeMatch)) {
+            $extracted['metadata']['preferred_contact_time'] = trim($timeMatch[0]);
+            $extracted['metadata']['field_provenance']['preferred_contact_time'] = $this->provenance(
+                'deterministic_pattern',
+                0.7,
+                'visitor_declared',
+            );
+        }
+
+        if (preg_match('/\b(?:this year|next year|20[2-9]\d\s*(?:intake|session)?|urgent|asap|immediately)\b/iu', $message, $timelineMatch)) {
+            $extracted['metadata']['timeline'] = trim($timelineMatch[0]);
+            $extracted['metadata']['field_provenance']['start_timeline'] = $this->provenance(
+                'deterministic_pattern',
+                0.7,
+                'visitor_declared',
+            );
+        }
+
+        if (preg_match('/\b(?:talk to counsellor|talk to counselor|human help|call me|speak to (?:a )?counsellor|speak to (?:a )?counselor|want a counsellor|want a counselor)\b/iu', $message)) {
+            $extracted['requested_human_contact'] = true;
+        }
+
+        return compact('extracted', 'rejected');
+    }
+
+    private function extractExplicitResidence(string $message): ?string
+    {
+        $patterns = [
+            '/\b(?:i am from|i\'m from|i live in|i am based in|i\'m based in|my city is|based in|located in)\s+([A-Za-z\p{L}][\p{L}\s\'.-]{1,40}?)(?:[.,;]|$)/iu',
+            '/\b(?:main|mein)\s+([A-Za-z\p{L}][\p{L}\s\'.-]{1,40}?)\s+se\s+(?:hoon|hun|hu|hoon)\b/iu',
+            '/\b([A-Za-z\p{L}][\p{L}\s\'.-]{1,40}?)\s+(?:mein|mai)\s+rehta\s+(?:hoon|hun|hu)\b/iu',
+            '/\bmera\s+city\s+([A-Za-z\p{L}][\p{L}\s\'.-]{1,40}?)\s+hai\b/iu',
+            '/\b([A-Za-z\p{L}][\p{L}]{2,40})\s+se\b(?!\s+(?:hoon|hun|fee|course))/iu',
+        ];
+
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $message, $matches)) {
+                $city = trim($matches[1]);
+                $city = trim($city, " \t\n\r\0\x0B'\".,;");
+                if ($this->isPlausibleCityToken($city)) {
+                    return $city;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function isPlausibleCityToken(string $city): bool
+    {
+        $lower = mb_strtolower($city);
+        $blocked = ['fee', 'course', 'yes', 'no', 'hai', 'the', 'and', 'mobile', 'name', 'student', 'visitor'];
+
+        if (in_array($lower, $blocked, true) || mb_strlen($city) < 3 || preg_match('/\d/', $city)) {
+            return false;
+        }
+
+        return (bool) preg_match('/^[\p{L}][\p{L}\s\'.-]{1,40}$/u', $city);
+    }
+
+    /**
+     * @param  array<string, mixed>  $extracted
+     */
+    private function resolveLead(Tenant $tenant, Conversation $conversation, array $extracted, string $message): ?Lead
+    {
+        $conversation->loadMissing('lead');
+
+        if ($conversation->lead !== null) {
+            return $conversation->lead;
+        }
+
+        $matched = $this->identity->resolve(
+            $tenant,
+            $extracted['mobile'] ?? null,
+            $extracted['email'] ?? null,
+            $conversation,
+        );
+
+        if ($matched !== null) {
+            $conflict = filled($matched->full_name)
+                && ! $this->nameGuard->isWeakLeadName($matched->full_name)
+                && ! empty($extracted['full_name'])
+                && strcasecmp((string) $matched->full_name, (string) $extracted['full_name']) !== 0
+                && $matched->conversation_id !== null
+                && (int) $matched->conversation_id !== (int) $conversation->id;
+
+            if (! $conflict) {
+                if ($conversation->lead_id !== $matched->id) {
+                    $this->identity->linkConversation($conversation, $matched);
+                }
+
+                return $matched->fresh() ?? $matched;
+            }
+        }
+
+        if ($extracted === [] && ! $this->chatExtractionLooksEngaged($message)) {
+            return null;
+        }
+
+        try {
+            return $this->creation->create(
+                $tenant,
+                LeadSource::WidgetConversation,
+                array_filter([
+                    'conversation_id' => $conversation->id,
+                    'full_name' => isset($extracted['full_name'])
+                        ? $this->nameGuard->storedName($extracted['full_name'])
+                        : null,
+                    'mobile' => $extracted['mobile'] ?? null,
+                    'email' => $extracted['email'] ?? null,
+                    'location' => $extracted['location'] ?? null,
+                    'programme_interest' => $extracted['programme_interest'] ?? null,
+                    'service_interest' => $extracted['service_interest'] ?? null,
+                    'metadata' => $extracted['metadata'] ?? null,
+                    'enquiry_summary' => mb_substr(trim($message), 0, 500),
+                ], static fn ($v) => $v !== null && $v !== ''),
+                sourceReference: 'chat:'.$conversation->uuid,
+            );
+        } catch (\Throwable) {
+            $conversation->refresh()->loadMissing('lead');
+
+            return $conversation->lead;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $extracted
+     * @param  array<string, mixed>  $options
+     */
+    private function mergeIntoLead(Lead $lead, array $extracted, ?Message $visitorMessage, array $options): Lead
+    {
+        $provenance = is_array($extracted['metadata']['field_provenance'] ?? null)
+            ? $extracted['metadata']['field_provenance']
+            : [];
+
+        // Protect verified / admin names from weak overwrite (handled in metadataUpdate + nameGuard).
+        $merged = $this->metadataUpdate->mergeExtractedData($lead, $extracted, [
+            'enquiry_summary_append' => mb_substr(trim((string) ($visitorMessage?->body ?? '')), 0, 180),
+            'source' => 'widget_chat_progressive',
+        ]);
+
+        $meta = is_array($merged->metadata) ? $merged->metadata : [];
+        $pq = is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+        $fields = is_array($pq['fields'] ?? null) ? $pq['fields'] : [];
+
+        foreach ($provenance as $field => $info) {
+            if (! is_array($info)) {
+                continue;
+            }
+            $existing = is_array($fields[$field] ?? null) ? $fields[$field] : [];
+            $existingVerified = ! empty($existing['verified']) || ($existing['source_type'] ?? null) === 'admin_update';
+            $incomingConfidence = (float) ($info['confidence'] ?? 0);
+            $existingConfidence = (float) ($existing['confidence'] ?? 0);
+
+            if ($existingVerified && $incomingConfidence < 0.99) {
+                continue;
+            }
+            if ($existingConfidence > $incomingConfidence && ! empty($existing['value'])) {
+                continue;
+            }
+
+            $fields[$field] = array_merge($existing, $info, [
+                'source_message_id' => $visitorMessage?->id,
+                'captured_at' => now()->toIso8601String(),
+                'verified' => $incomingConfidence >= 0.9,
+            ]);
+        }
+
+        $pq['fields'] = $fields;
+        $meta[self::META_KEY] = $pq;
+        $merged->metadata = $meta;
+        $merged->save();
+
+        return $merged->fresh() ?? $merged;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function knownFields(?Lead $lead): array
+    {
+        if ($lead === null) {
+            return [];
+        }
+
+        $known = [];
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+
+        if (! $this->nameGuard->isWeakLeadName($lead->full_name)) {
+            $known[] = 'full_name';
+        }
+        if (filled($lead->mobile)) {
+            $known[] = 'mobile';
+        }
+        if (filled($lead->email)) {
+            $known[] = 'email';
+        }
+        if (filled($lead->location) || filled($meta['city_state'] ?? null)) {
+            // Only count as known residence when provenance is residence-grade or explicit.
+            $prov = (string) ($meta['location_provenance'] ?? '');
+            if (in_array($prov, ['visitor_declared_residence', 'browser_geolocation', ''], true)
+                || filled($lead->location)) {
+                if ($prov !== 'requested_service_location') {
+                    $known[] = 'location';
+                }
+            }
+        }
+        if (filled($lead->programme_interest) || filled($lead->service_interest)) {
+            $known[] = 'interested_entity';
+        }
+        if (filled($meta['preferred_contact_time'] ?? null)) {
+            $known[] = 'preferred_contact_time';
+        }
+        if (filled($meta['timeline'] ?? null)) {
+            $known[] = 'start_timeline';
+        }
+
+        return array_values(array_unique($known));
+    }
+
+    /**
+     * @param  list<string>  $known
+     * @return list<string>
+     */
+    private function missingFields(Tenant $tenant, array $known): array
+    {
+        $order = $this->fieldOrder($tenant);
+        $missing = [];
+
+        foreach ($order as $field) {
+            if (! in_array($field, $known, true) && $this->fieldEnabled($tenant, $field)) {
+                $missing[] = $field;
+            }
+        }
+
+        return $missing;
+    }
+
+    /**
+     * @param  list<string>  $missing
+     */
+    private function selectNextField(Tenant $tenant, ?Lead $lead, Conversation $conversation, array $missing): ?string
+    {
+        if ($missing === []) {
+            return null;
+        }
+
+        $visitorTurns = $conversation->messages()->where('role', MessageRole::Visitor->value)->count();
+        $reaskAfter = (int) config('leads.progressive.reask_after_visitor_turns', 2);
+        $pq = $this->qualificationMeta($lead);
+
+        foreach ($missing as $field) {
+            $asked = is_array($pq['asked'][$field] ?? null) ? $pq['asked'][$field] : [];
+            if (! empty($asked['declined'])) {
+                continue;
+            }
+
+            $askCount = (int) ($asked['ask_count'] ?? 0);
+            $lastTurn = (int) ($asked['last_asked_turn'] ?? 0);
+
+            if ($askCount > 0 && ($visitorTurns - $lastTurn) < $reaskAfter) {
+                continue;
+            }
+
+            return $field;
+        }
+
+        return null;
+    }
+
+    private function markFieldAsked(Lead $lead, string $field, string $question, ?Message $assistantMessage): void
+    {
+        $lead = $lead->fresh() ?? $lead;
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+        $pq = is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+        $asked = is_array($pq['asked'] ?? null) ? $pq['asked'] : [];
+        $entry = is_array($asked[$field] ?? null) ? $asked[$field] : [];
+
+        $entry['ask_count'] = (int) ($entry['ask_count'] ?? 0) + 1;
+        $entry['last_asked_at'] = now()->toIso8601String();
+        $entry['last_asked_turn'] = (int) ($lead->conversation?->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->count() ?? 0);
+        $entry['question'] = $question;
+        $entry['assistant_message_id'] = $assistantMessage?->id;
+        $entry['answered'] = false;
+
+        $asked[$field] = $entry;
+        $pq['asked'] = $asked;
+        $pq['last_asked_field'] = $field;
+        $meta[self::META_KEY] = $pq;
+
+        // Backward-compatible contact_asked_fields for legacy helpers.
+        $legacy = is_array($meta['contact_asked_fields'] ?? null) ? $meta['contact_asked_fields'] : [];
+        $legacyKey = match ($field) {
+            'full_name' => 'contact_name',
+            'mobile' => 'contact_mobile',
+            'location' => 'contact_city_state',
+            default => $field,
+        };
+        if (! in_array($legacyKey, $legacy, true)) {
+            $legacy[] = $legacyKey;
+        }
+        $meta['contact_asked_fields'] = $legacy;
+
+        $lead->metadata = $meta;
+        $lead->save();
+    }
+
+    private function recordInvalidAttempt(Lead $lead, string $field, ?Message $visitorMessage): void
+    {
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+        $pq = is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+        $asked = is_array($pq['asked'] ?? null) ? $pq['asked'] : [];
+        $entry = is_array($asked[$field] ?? null) ? $asked[$field] : [];
+        $entry['invalid'] = true;
+        $entry['last_invalid_at'] = now()->toIso8601String();
+        $entry['last_invalid_message_id'] = $visitorMessage?->id;
+        $asked[$field] = $entry;
+        $pq['asked'] = $asked;
+        $meta[self::META_KEY] = $pq;
+        $lead->metadata = $meta;
+        $lead->save();
+    }
+
+    private function markActivated(Lead $lead): void
+    {
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+        $pq = is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+        if (! empty($pq['activated'])) {
+            return;
+        }
+        $pq['activated'] = true;
+        $pq['activated_at'] = now()->toIso8601String();
+        $meta[self::META_KEY] = $pq;
+        $lead->metadata = $meta;
+        $lead->save();
+    }
+
+    private function isActivated(?Lead $lead): bool
+    {
+        if ($lead === null) {
+            return false;
+        }
+        $pq = $this->qualificationMeta($lead);
+
+        return ! empty($pq['activated']);
+    }
+
+    private function markContactReady(Lead $lead): void
+    {
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+        $pq = is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+        if (! empty($pq['contact_ready'])) {
+            return;
+        }
+        $pq['contact_ready'] = true;
+        $pq['contact_ready_at'] = now()->toIso8601String();
+        $meta[self::META_KEY] = $pq;
+        $lead->metadata = $meta;
+
+        if ($lead->qualification_status === null
+            || $lead->qualification_status === LeadQualificationStatus::NotReviewed
+        ) {
+            $lead->qualification_status = LeadQualificationStatus::Potential;
+        }
+
+        $lead->save();
+    }
+
+    /**
+     * @param  list<string>  $known
+     */
+    private function isContactReady(Tenant $tenant, array $known): bool
+    {
+        foreach ($this->contactReadyFields($tenant) as $field) {
+            if (! in_array($field, $known, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function fieldOrder(Tenant $tenant): array
+    {
+        $settingsOrder = $tenant->settings?->metadata['progressive_qualification']['field_order'] ?? null;
+        if (is_array($settingsOrder) && $settingsOrder !== []) {
+            return array_values(array_map('strval', $settingsOrder));
+        }
+
+        return array_values(config('leads.progressive.field_order', [
+            'full_name', 'mobile', 'location', 'interested_entity',
+            'preferred_contact_time', 'email', 'start_timeline',
+        ]));
+    }
+
+    private function fieldEnabled(Tenant $tenant, string $field): bool
+    {
+        $cfg = $tenant->settings?->metadata['progressive_qualification'] ?? [];
+
+        $requiredMap = [
+            'email' => (bool) ($cfg['email_required'] ?? config('leads.progressive.email_required', false)),
+            'preferred_contact_time' => (bool) ($cfg['preferred_contact_time_required'] ?? config('leads.progressive.preferred_contact_time_required', false)),
+            'location' => (bool) ($cfg['location_required'] ?? config('leads.progressive.location_required', false)),
+            'interested_entity' => (bool) ($cfg['interested_entity_required'] ?? config('leads.progressive.interested_entity_required', false)),
+            'start_timeline' => (bool) ($cfg['start_timeline_required'] ?? config('leads.progressive.start_timeline_required', false)),
+        ];
+
+        $always = ['full_name', 'mobile'];
+        if (in_array($field, $always, true)) {
+            return true;
+        }
+
+        if (array_key_exists($field, $requiredMap)) {
+            // Optional fields remain askable once when optional; required forces them.
+            $optional = config('leads.progressive.optional_fields', []);
+            if (in_array($field, $optional, true) || $requiredMap[$field]) {
+                return true;
+            }
+        }
+
+        return in_array($field, config('leads.progressive.optional_fields', []), true)
+            || in_array($field, config('leads.progressive.required_fields', []), true);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function contactReadyFields(Tenant $tenant): array
+    {
+        $cfg = $tenant->settings?->metadata['progressive_qualification']['contact_ready_fields'] ?? null;
+        if (is_array($cfg) && $cfg !== []) {
+            return array_values(array_map('strval', $cfg));
+        }
+
+        $fields = config('leads.progressive.contact_ready_fields', ['full_name', 'mobile']);
+        if (config('leads.progressive.email_required', false)) {
+            $fields[] = 'email';
+        }
+        if (config('leads.progressive.preferred_contact_time_required', false)) {
+            $fields[] = 'preferred_contact_time';
+        }
+
+        return array_values(array_unique($fields));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function qualificationMeta(?Lead $lead): array
+    {
+        if ($lead === null) {
+            return [];
+        }
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+
+        return is_array($meta[self::META_KEY] ?? null) ? $meta[self::META_KEY] : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>
+     */
+    private function provenance(string $method, float $confidence, string $sourceType, array $extra = []): array
+    {
+        return array_merge([
+            'extraction_method' => $method,
+            'confidence' => $confidence,
+            'source_type' => $sourceType,
+        ], $extra);
+    }
+
+    private function replyContainsQuestion(string $body, string $question): bool
+    {
+        $normalize = static fn (string $text): string => mb_strtolower(trim(preg_replace('/\s+/u', ' ', $text) ?? $text));
+
+        return str_contains($normalize($body), $normalize($question));
+    }
+
+    private function inferLanguageStyle(string $message): string
+    {
+        $tokens = preg_split('/\s+/u', mb_strtolower($message)) ?: [];
+        $hinglish = ['mujhe', 'mera', 'naam', 'hai', 'hoon', 'kya', 'karna', 'krna', 'mai', 'mein', 'se'];
+        $hits = count(array_intersect($tokens, $hinglish));
+
+        return ($hits >= 2) ? 'roman_hindi' : 'english';
+    }
+
+    /**
+     * @return array{
+     *     active: bool,
+     *     activated: bool,
+     *     next_field: ?string,
+     *     next_question: ?string,
+     *     lead: ?Lead,
+     *     extracted: array<string, mixed>,
+     *     rejected: array<string, mixed>,
+     *     known_fields: list<string>,
+     *     missing_fields: list<string>,
+     *     contact_ready: bool,
+     *     invalid_mobile: bool
+     * }
+     */
+    private function resultSkeleton(): array
+    {
+        return [
+            'active' => false,
+            'activated' => false,
+            'next_field' => null,
+            'next_question' => null,
+            'lead' => null,
+            'extracted' => [],
+            'rejected' => [],
+            'known_fields' => [],
+            'missing_fields' => [],
+            'contact_ready' => false,
+            'invalid_mobile' => false,
+        ];
+    }
+}

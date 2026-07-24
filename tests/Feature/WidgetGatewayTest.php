@@ -83,14 +83,22 @@ class WidgetGatewayTest extends TestCase
 
         $token = $session->json('session_token');
 
-        $this->postJson('/widget/v1/messages', [
+        $response = $this->postJson('/widget/v1/messages', [
             'body' => 'What admission services are available?',
         ], [
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk()
-            ->assertJsonPath('reply.role', 'assistant')
-            ->assertJsonPath('reply.body', 'AI reply: What admission services are available?');
+            ->assertJsonPath('reply.role', 'assistant');
+
+        $replyBody = (string) $response->json('reply.body');
+        $this->assertStringStartsWith('AI reply: What admission services are available?', $replyBody);
+        // P4C may append one progressive qualification question after a substantive answer.
+        $this->assertTrue(
+            $replyBody === 'AI reply: What admission services are available?'
+            || str_contains($replyBody, 'May I know your name?')
+            || str_contains($replyBody, 'Aapka naam'),
+        );
 
         $this->assertDatabaseHas('messages', ['body' => 'What admission services are available?']);
     }

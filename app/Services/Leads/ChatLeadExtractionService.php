@@ -15,6 +15,7 @@ class ChatLeadExtractionService
         private readonly LeadMetadataUpdateService $metadataUpdate,
         private readonly LeadNameGuard $nameGuard,
         private readonly LeadIdentityResolver $identity,
+        private readonly LeadMobileNormalizer $mobileNormalizer,
     ) {}
 
     public function processMessage(Tenant $tenant, Conversation $conversation, string $message): ?Lead
@@ -140,10 +141,9 @@ class ChatLeadExtractionService
             $extracted['email'] = strtolower($matches[0]);
         }
 
-        $compact = preg_replace('/\s+/', '', $message) ?? $message;
-
-        if (preg_match('/(?:\+91|91)?([6-9]\d{9})/', $compact, $matches)) {
-            $extracted['mobile'] = $matches[1];
+        $mobile = $this->mobileNormalizer->extractFromMessage($message);
+        if ($mobile['valid'] && $mobile['canonical'] !== null) {
+            $extracted['mobile'] = $mobile['canonical'];
         }
 
         $extractedName = $this->nameGuard->extractFromMessage($message);
@@ -220,14 +220,20 @@ class ChatLeadExtractionService
             $extracted['requested_human_contact'] = true;
         }
 
-        if (preg_match('/\b(?:from|based in|located in|i am from|i am in|i live in)\s+([A-Za-z][A-Za-z\s]{1,40}?)(?:,\s*([A-Za-z][A-Za-z\s]{1,40}))?\b/i', $message, $matches)) {
+        if (preg_match('/\b(?:from|based in|located in|i am from|i am in|i live in|my city is)\s+([A-Za-z\p{L}][\p{L}\s]{1,40}?)(?:,\s*([A-Za-z\p{L}][\p{L}\s]{1,40}))?\b/iu', $message, $matches)) {
             $city = trim($matches[1]);
             $state = isset($matches[2]) ? trim($matches[2]) : null;
             $extracted['metadata']['city_state'] = $state ? $city.', '.$state : $city;
+            $extracted['metadata']['location_provenance'] = 'visitor_declared_residence';
 
             if (blank($extracted['location'] ?? null)) {
                 $extracted['location'] = $city;
             }
+        } elseif (preg_match('/\b(?:main|mein)\s+([A-Za-z\p{L}][\p{L}\s]{1,40}?)\s+se\s+(?:hoon|hun|hu)\b/iu', $message, $matches)) {
+            $city = trim($matches[1]);
+            $extracted['location'] = $city;
+            $extracted['metadata']['city_state'] = $city;
+            $extracted['metadata']['location_provenance'] = 'visitor_declared_residence';
         }
 
         return $extracted;

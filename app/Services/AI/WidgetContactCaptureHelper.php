@@ -5,70 +5,40 @@ namespace App\Services\AI;
 use App\Enums\Conversations\MessageRole;
 use App\Models\Conversation;
 use App\Models\Lead;
+use App\Services\Leads\ProgressiveLeadQualificationService;
 
+/**
+ * Compatibility wrapper for progressive one-field contact capture (P4C).
+ * Prefer ProgressiveLeadQualificationService for new logic.
+ */
 class WidgetContactCaptureHelper
 {
+    public function __construct(
+        private readonly ProgressiveLeadQualificationService $progressive,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $context
      * @return array{active: bool, next_field: ?string, next_question: ?string}
      */
     public function assess(Conversation $conversation, array $context): array
     {
-        $visitorMessages = $conversation->messages()
-            ->where('role', MessageRole::Visitor->value)
-            ->count();
-
-        $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
-        $asked = is_array($metadata['contact_asked_fields'] ?? null)
-            ? $metadata['contact_asked_fields']
-            : [];
-
-        $nameMobileThreshold = (int) config('widget.contact_capture.name_mobile_after_visitor_messages', 1);
-        $cityThreshold = (int) config('widget.contact_capture.city_state_after_visitor_messages', 2);
-
-        if ($visitorMessages >= $nameMobileThreshold) {
-            $nameMissing = ! $this->fieldIsCollected('contact_name', $context);
-            $mobileMissing = ! $this->fieldIsCollected('contact_mobile', $context);
-
-            if ($nameMissing && $mobileMissing
-                && ! in_array('contact_name', $asked, true)
-                && ! in_array('contact_mobile', $asked, true)
-                && ! in_array('contact_name_mobile', $asked, true)) {
-                return [
-                    'active' => true,
-                    'next_field' => 'contact_name_mobile',
-                    'next_question' => 'May I know your name and mobile number so a counsellor can assist you later?',
-                ];
-            }
-
-            if ($nameMissing && ! in_array('contact_name', $asked, true)) {
-                return [
-                    'active' => true,
-                    'next_field' => 'contact_name',
-                    'next_question' => $this->questionForField('contact_name'),
-                ];
-            }
-
-            if ($mobileMissing && ! in_array('contact_mobile', $asked, true)) {
-                return [
-                    'active' => true,
-                    'next_field' => 'contact_mobile',
-                    'next_question' => $this->questionForField('contact_mobile'),
-                ];
-            }
+        if (! $this->progressive->isEnabled($conversation->tenant)) {
+            return $this->legacyAssess($conversation, $context);
         }
 
-        if ($visitorMessages >= $cityThreshold
-            && ! $this->fieldIsCollected('contact_city_state', $context)
-            && ! in_array('contact_city_state', $asked, true)) {
-            return [
-                'active' => true,
-                'next_field' => 'contact_city_state',
-                'next_question' => $this->questionForField('contact_city_state'),
-            ];
+        $compat = $this->progressive->assessCompat($conversation, $context);
+
+        // Map progressive fields to legacy contact_* keys where prompt builders expect them.
+        if (($compat['next_field'] ?? null) === 'full_name') {
+            $compat['next_field'] = 'contact_name';
+        } elseif (($compat['next_field'] ?? null) === 'mobile') {
+            $compat['next_field'] = 'contact_mobile';
+        } elseif (($compat['next_field'] ?? null) === 'location') {
+            $compat['next_field'] = 'contact_city_state';
         }
 
-        return $this->inactive();
+        return $compat;
     }
 
     /**
@@ -88,8 +58,8 @@ class WidgetContactCaptureHelper
         return implode("\n", [
             'Contact capture (after helpful answers, ask politely for follow-up):',
             'Answer the visitor question first using published knowledge.',
-            'Then ask exactly one contact follow-up: '.($assessment['next_question'] ?? 'May I know your name and mobile number?').$locationHint,
-            'Do not ask for multiple contact fields in one reply unless the prompt already combines name and mobile.',
+            'Then ask exactly one contact follow-up: '.($assessment['next_question'] ?? 'May I know your name?').$locationHint,
+            'Do not ask for multiple contact fields in one reply.',
             'Keep the contact question as the final line.',
         ]);
     }
@@ -100,82 +70,73 @@ class WidgetContactCaptureHelper
             return;
         }
 
-        $metadata = is_array($lead->metadata) ? $lead->metadata : [];
-        $asked = is_array($metadata['contact_asked_fields'] ?? null)
-            ? $metadata['contact_asked_fields']
-            : [];
+        $mapped = match ($fieldKey) {
+            'contact_name', 'contact_name_mobile' => 'full_name',
+            'contact_mobile' => 'mobile',
+            'contact_city_state' => 'location',
+            default => $fieldKey,
+        };
 
-        $fieldsToRecord = $fieldKey === 'contact_name_mobile'
-            ? ['contact_name_mobile', 'contact_name', 'contact_mobile']
-            : [$fieldKey];
-
-        $changed = false;
-
-        foreach ($fieldsToRecord as $field) {
-            if (in_array($field, $asked, true)) {
-                continue;
-            }
-
-            $asked[] = $field;
-            $changed = true;
-        }
-
-        if (! $changed) {
-            return;
-        }
-
-        $metadata['contact_asked_fields'] = $asked;
-        $lead->metadata = $metadata;
-        $lead->save();
+        $question = $this->progressive->questionForField($mapped);
+        $this->progressive->markAskedIfEmitted($lead, $mapped, $question, $question, null);
     }
 
     public function shouldOfferLocationChip(array $assessment): bool
     {
         return ($assessment['active'] ?? false)
-            && ($assessment['next_field'] ?? null) === 'contact_city_state';
+            && in_array($assessment['next_field'] ?? null, ['contact_city_state', 'location'], true);
     }
 
     /**
      * @param  array<string, mixed>  $context
-     */
-    private function fieldIsCollected(string $field, array $context): bool
-    {
-        return match ($field) {
-            'contact_name' => filled($context['visitor_name'] ?? null),
-            'contact_mobile' => filled($context['mobile'] ?? null),
-            'contact_city_state' => filled($context['city_state'] ?? null)
-                || filled($context['location'] ?? null)
-                || $this->hasGeoLocation($context),
-            default => true,
-        };
-    }
-
-    private function questionForField(string $field): string
-    {
-        return match ($field) {
-            'contact_name' => 'May I know your name so I can personalise the guidance?',
-            'contact_mobile' => 'Please share your mobile number so our counsellor can follow up if needed.',
-            'contact_city_state' => 'Which city and state are you from?',
-            default => 'May I know your name and mobile number for follow-up?',
-        };
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function hasGeoLocation(array $context): bool
-    {
-        $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
-
-        return isset($metadata['geo_latitude'], $metadata['geo_longitude'])
-            || ! empty($metadata['location_consented']);
-    }
-
-    /**
      * @return array{active: bool, next_field: ?string, next_question: ?string}
      */
-    private function inactive(): array
+    private function legacyAssess(Conversation $conversation, array $context): array
     {
+        $visitorMessages = $conversation->messages()
+            ->where('role', MessageRole::Visitor->value)
+            ->count();
+
+        $metadata = is_array($context['metadata'] ?? null) ? $context['metadata'] : [];
+        $asked = is_array($metadata['contact_asked_fields'] ?? null)
+            ? $metadata['contact_asked_fields']
+            : [];
+
+        $nameMobileThreshold = (int) config('widget.contact_capture.name_mobile_after_visitor_messages', 1);
+        $cityThreshold = (int) config('widget.contact_capture.city_state_after_visitor_messages', 2);
+
+        if ($visitorMessages >= $nameMobileThreshold) {
+            $nameMissing = blank($context['visitor_name'] ?? null);
+            $mobileMissing = blank($context['mobile'] ?? null);
+
+            if ($nameMissing && ! in_array('contact_name', $asked, true)) {
+                return [
+                    'active' => true,
+                    'next_field' => 'contact_name',
+                    'next_question' => 'May I know your name?',
+                ];
+            }
+
+            if ($mobileMissing && ! in_array('contact_mobile', $asked, true)) {
+                return [
+                    'active' => true,
+                    'next_field' => 'contact_mobile',
+                    'next_question' => 'What mobile number can our team use to contact you?',
+                ];
+            }
+        }
+
+        if ($visitorMessages >= $cityThreshold
+            && blank($context['city_state'] ?? null)
+            && blank($context['location'] ?? null)
+            && ! in_array('contact_city_state', $asked, true)) {
+            return [
+                'active' => true,
+                'next_field' => 'contact_city_state',
+                'next_question' => 'Which city are you currently located in?',
+            ];
+        }
+
         return [
             'active' => false,
             'next_field' => null,

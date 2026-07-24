@@ -10,6 +10,8 @@ class LeadNameGuard
         'guide', 'suggestion', 'counsellor', 'counselor', 'visitor', 'student', 'parent',
         'question', 'help', 'interested', 'looking', 'want', 'need', 'please', 'can you',
         'could you', 'tell me', 'what', 'how', 'when', 'where', 'which', 'about',
+        'fee', 'fees', 'hi', 'hello', 'hey', 'yes', 'yeah', 'ok', 'okay', 'thanks', 'thank',
+        'sir', 'madam', 'course', 'admission', 'mobile', 'phone', 'email',
     ];
 
     /** @var list<string> */
@@ -25,15 +27,33 @@ class LeadNameGuard
             return null;
         }
 
-        if (preg_match('/\b(?:my name is|name is)\s+([A-Za-z][A-Za-z\s\'.-]+?)(?:\s+and\s+(?:my\s+)?(?:mobile|phone|email|number)\b|[.,;]|$)/iu', $message, $matches)) {
+        // English explicit forms.
+        if (preg_match('/\b(?:my name is|name is)\s+([\p{L}][\p{L}\s\'.-]+?)(?:\s+and\s+(?:my\s+)?(?:mobile|phone|email|number)\b|[.,;]|$)/iu', $message, $matches)) {
             return $this->normalizeCandidate($matches[1]);
         }
 
-        if (preg_match('/\bthis is\s+([A-Za-z][A-Za-z\s\'.-]+?)(?:\s+and\s+|\s+from\s+|[.,;]|$)/iu', $message, $matches)) {
+        if (preg_match('/\bthis is\s+([\p{L}][\p{L}\s\'.-]+?)(?:\s+and\s+|\s+from\s+|[.,;]|$)/iu', $message, $matches)) {
             return $this->normalizeCandidate($matches[1]);
         }
 
-        if (preg_match('/\bi am\s+([A-Za-z][A-Za-z\s\'.-]+?)(?:\s+and\s+|\s+from\s+|[.,;]|$)/iu', $message, $matches)) {
+        if (preg_match('/\bi am\s+([\p{L}][\p{L}\s\'.-]+?)(?:\s+and\s+|\s+from\s+|[.,;]|$)/iu', $message, $matches)) {
+            return $this->normalizeCandidate($matches[1]);
+        }
+
+        // Roman Hindi / Hinglish.
+        if (preg_match('/\bmera\s+naam\s+([\p{L}][\p{L}\s\'.-]+?)(?:\s+hai)?\b/iu', $message, $matches)) {
+            return $this->normalizeCandidate($matches[1]);
+        }
+
+        if (preg_match('/\bnaam\s+([\p{L}][\p{L}\s\'.-]{1,40}?)(?:\s+hai)?\b/iu', $message, $matches)) {
+            return $this->normalizeCandidate($matches[1]);
+        }
+
+        if (preg_match('/\b(?:main|mein)\s+([\p{L}][\p{L}\s\'.-]+?)\s+(?:hoon|hun|hu)\b/iu', $message, $matches)) {
+            return $this->normalizeCandidate($matches[1]);
+        }
+
+        if (preg_match('/\b([\p{L}][\p{L}\s\'.-]{1,40}?)\s+naam\s+hai\b/iu', $message, $matches)) {
             return $this->normalizeCandidate($matches[1]);
         }
 
@@ -42,7 +62,7 @@ class LeadNameGuard
 
     public function normalizeCandidate(string $name): ?string
     {
-        $name = trim(preg_replace('/\s+/', ' ', $name) ?? $name);
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? $name);
         $name = trim($name, " \t\n\r\0\x0B'\".,;");
 
         if ($name === '') {
@@ -68,11 +88,12 @@ class LeadNameGuard
             return false;
         }
 
-        if (str_word_count($name) > 5) {
+        $wordCount = count(preg_split('/\s+/u', $name) ?: []);
+        if ($wordCount > 5) {
             return false;
         }
 
-        $lower = strtolower($name);
+        $lower = mb_strtolower($name);
 
         if (in_array($lower, self::PLACEHOLDER_NAMES, true)) {
             return false;
@@ -84,7 +105,8 @@ class LeadNameGuard
             }
         }
 
-        if (! preg_match("/^[A-Za-z][A-Za-z\s'.-]+$/u", $name)) {
+        // Allow Unicode letters (Indian and international names) while remaining conservative.
+        if (! preg_match("/^[\p{L}][\p{L}\s'.-]+$/u", $name)) {
             return false;
         }
 

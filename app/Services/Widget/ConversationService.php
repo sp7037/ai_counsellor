@@ -29,6 +29,7 @@ use App\Services\Knowledge\KnowledgeEvidenceComposer;
 use App\Services\Leads\ChatLeadExtractionService;
 use App\Services\Leads\LeadMetadataUpdateService;
 use App\Services\Leads\LeadNameGuard;
+use App\Services\Leads\ProgressiveLeadQualificationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -47,6 +48,7 @@ class ConversationService
         private readonly EntitlementResolver $entitlements,
         private readonly UsageTrackingService $usage,
         private readonly ChatLeadExtractionService $leadExtraction,
+        private readonly ProgressiveLeadQualificationService $progressiveQualification,
         private readonly HandoffPromotionService $handoffPromotion,
         private readonly CounsellingFlowHelper $counsellingFlow,
         private readonly WidgetContactCaptureHelper $contactCapture,
@@ -214,7 +216,21 @@ class ConversationService
                 $this->usage->releaseReservation($session->tenant, UsageMetric::AiRuns, $subscription);
             }
 
-            $reply = DB::transaction(function () use ($session, $conversation): Message {
+            $qualification = $this->progressiveQualification->processTurn(
+                $session->tenant,
+                $conversation->fresh(),
+                $body,
+                $resolved['visitor_message'],
+                null,
+                ['human_request' => true, 'force_activate' => true],
+            );
+
+            $handoffBody = $this->explicitHandoffOfferMessage();
+            if (($qualification['next_question'] ?? null) !== null) {
+                $handoffBody = rtrim($handoffBody)."\n\n".$qualification['next_question'];
+            }
+
+            $reply = DB::transaction(function () use ($session, $conversation, $handoffBody, $resolved): Message {
                 $conversation->update([
                     'last_message_at' => now(),
                     'last_visitor_message_at' => now(),
@@ -224,10 +240,21 @@ class ConversationService
                     'tenant_id' => $session->tenant_id,
                     'conversation_id' => $conversation->id,
                     'role' => MessageRole::Assistant->value,
-                    'body' => $this->explicitHandoffOfferMessage(),
-                    'metadata' => ['type' => 'handoff_offer'],
+                    'body' => $handoffBody,
+                    'metadata' => [
+                        'type' => 'handoff_offer',
+                        'triggering_message_uuid' => $resolved['visitor_message']->uuid,
+                    ],
                 ]);
             });
+
+            $this->progressiveQualification->markAskedIfEmitted(
+                $qualification['lead'] ?? $conversation->fresh()->lead,
+                $qualification['next_field'] ?? null,
+                $qualification['next_question'] ?? null,
+                (string) $reply->body,
+                $reply,
+            );
 
             return [
                 'visitor_message' => $resolved['visitor_message'],
@@ -253,6 +280,34 @@ class ConversationService
         $failureCount = (int) ($contextState['consecutive_retrieval_failures'] ?? 0);
         $contactThreshold = (int) config('knowledge.fallback.contact_after_failures', 2);
 
+        $qualification = $this->progressiveQualification->processTurn(
+            $session->tenant,
+            $conversation->fresh(),
+            $body,
+            $resolved['visitor_message'],
+            $understanding,
+            [
+                'knowledge_answered' => $knowledge !== [],
+                'human_request' => false,
+            ],
+        );
+        $conversation->refresh()->loadMissing('lead');
+
+        // Refresh contact capture assessment using progressive next-field (one at a time).
+        if (! ($counsellingAssessment['active'] ?? false)) {
+            $contactCaptureAssessment = [
+                'active' => (bool) ($qualification['active'] ?? false),
+                'next_field' => $qualification['next_field'] ?? null,
+                'next_question' => $qualification['next_question'] ?? null,
+            ];
+            $inquiryRecommendationAssessment = $this->inquiryRecommendationAssessment(
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $conversation,
+                $context,
+            );
+        }
+
         // Deterministic clarification / location / partial paths (no provider tokens).
         $deterministic = $this->maybeDeterministicKnowledgeReply(
             $session,
@@ -267,6 +322,7 @@ class ConversationService
             $resolved['visitor_message'],
             $subscription,
             $reserved,
+            $qualification,
         );
 
         if ($deterministic !== null) {
@@ -290,18 +346,45 @@ class ConversationService
             }
         }
 
-        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body, $knowledge, $failureCount, $understanding): Message {
+        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body, $knowledge, $failureCount, $understanding, $qualification): Message {
             $conversation->update([
                 'last_message_at' => now(),
                 'last_visitor_message_at' => now(),
             ]);
 
             if ($aiResult['status'] === 'success' && is_string($aiResult['content'])) {
+                // Empty knowledge with active progressive capture is a conversational follow-up,
+                // not a P4B course clarification — allow one qualification question.
+                if ($knowledge === []) {
+                    $type = ($qualification['active'] ?? false) || $contactCapturedThisMessage
+                        ? 'conversational_reply'
+                        : 'clarification';
+                } else {
+                    $type = 'knowledge_answer';
+                }
+
                 if ($aiResult['run']->message !== null) {
                     $assistant = $aiResult['run']->message;
-                    $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, 'knowledge_answer');
+                    $content = (string) $assistant->body;
 
-                    return $assistant;
+                    if (! ($counsellingAssessment['active'] ?? false)) {
+                        $content = $this->progressiveQualification->applyToAssistantReply(
+                            $content,
+                            $type,
+                            $qualification,
+                            $qualification['lead'] ?? $conversation->lead,
+                        );
+                        if ($content !== (string) $assistant->body) {
+                            $assistant->forceFill(['body' => $content])->save();
+                        }
+                    }
+
+                    $meta = is_array($assistant->metadata) ? $assistant->metadata : [];
+                    $meta['type'] = $meta['type'] ?? $type;
+                    $assistant->forceFill(['metadata' => $meta])->save();
+                    $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, $type);
+
+                    return $assistant->fresh();
                 }
 
                 $content = $this->knowledgeFallback->enhanceReplyIfNeeded(
@@ -312,16 +395,25 @@ class ConversationService
                     $session->tenant,
                 );
 
-                $finalized = app(AiIdempotencyCoordinator::class)->finalizeSuccess(
-                    $aiResult['run'],
-                    $content,
-                );
-
-                $type = $knowledge === [] ? 'clarification' : 'knowledge_answer';
                 if ($this->knowledgeFallback->replyAlreadyContainsFallback($content)
                     || (($failureCount + 1) >= (int) config('knowledge.fallback.contact_after_failures', 2) && $knowledge === [])) {
                     $type = 'knowledge_fallback';
                 }
+
+                // Answer-first progressive qualification (skip on clarification-only replies).
+                if (! ($counsellingAssessment['active'] ?? false)) {
+                    $content = $this->progressiveQualification->applyToAssistantReply(
+                        $content,
+                        $type,
+                        $qualification,
+                        $qualification['lead'] ?? $conversation->lead,
+                    );
+                }
+
+                $finalized = app(AiIdempotencyCoordinator::class)->finalizeSuccess(
+                    $aiResult['run'],
+                    $content,
+                );
 
                 $assistant = $finalized['assistant'];
                 $meta = is_array($assistant->metadata) ? $assistant->metadata : [];
@@ -404,15 +496,29 @@ class ConversationService
         });
 
         $fieldKey = $this->counsellingFlow->fieldKeyFromLabel($counsellingAssessment['next_field'] ?? null);
+        $replyBody = (string) ($reply->body ?? '');
+        $replyType = is_array($reply->metadata ?? null) ? ($reply->metadata['type'] ?? null) : null;
 
-        if ($fieldKey !== null) {
+        if ($fieldKey !== null
+            && ($counsellingAssessment['next_question'] ?? null)
+            && str_contains(mb_strtolower($replyBody), mb_strtolower((string) $counsellingAssessment['next_question']))
+        ) {
             $this->counsellingFlow->recordAskedField($conversation->fresh()->lead, $fieldKey);
-        } elseif ($contactCaptureAssessment['active'] ?? false) {
-            $this->contactCapture->recordAskedField(
-                $conversation->fresh()->lead,
-                $contactCaptureAssessment['next_field'] ?? null,
+        } elseif (($qualification['active'] ?? false)
+            && ($qualification['next_question'] ?? null)
+            && ! in_array($replyType, ['clarification', 'provider_unavailable', 'contact_saved'], true)
+        ) {
+            $this->progressiveQualification->markAskedIfEmitted(
+                $qualification['lead'] ?? $conversation->fresh()->lead,
+                $qualification['next_field'] ?? null,
+                $qualification['next_question'] ?? null,
+                $replyBody,
+                $reply,
             );
-        } elseif ($inquiryRecommendationAssessment['active'] ?? false) {
+        } elseif (($inquiryRecommendationAssessment['active'] ?? false)
+            && filled($inquiryRecommendationAssessment['url'] ?? null)
+            && str_contains($replyBody, (string) $inquiryRecommendationAssessment['url'])
+        ) {
             $this->inquiryRecommendation->recordRecommended($conversation->fresh()->lead);
         }
 
@@ -663,6 +769,7 @@ class ConversationService
         Message $visitorMessage,
         mixed $subscription,
         bool $reserved,
+        array $qualification = [],
     ): ?array {
         $style = $understanding->languageStyle;
 
@@ -678,6 +785,7 @@ class ConversationService
                 $understanding,
                 $knowledge,
                 true,
+                $qualification,
             );
         }
 
@@ -698,6 +806,7 @@ class ConversationService
                 $understanding,
                 $knowledge,
                 true,
+                $qualification,
             );
         }
 
@@ -726,6 +835,7 @@ class ConversationService
                 $understanding,
                 $knowledge,
                 true,
+                $qualification,
             );
         }
 
@@ -786,6 +896,7 @@ class ConversationService
                 $understanding,
                 $knowledge,
                 $knowledge === [] && ! $locationMentionsCity,
+                $qualification,
             );
         }
 
@@ -814,6 +925,7 @@ class ConversationService
                 $understanding,
                 $knowledge,
                 false,
+                $qualification,
             );
         }
 
@@ -839,9 +951,25 @@ class ConversationService
         \App\Services\Knowledge\KnowledgeQueryUnderstanding $understanding,
         array $knowledge,
         bool $countAsFailure,
+        array $qualification = [],
     ): array {
         if ($subscription !== null && $reserved) {
             $this->usage->releaseReservation($session->tenant, UsageMetric::AiRuns, $subscription);
+        }
+
+        // Partial / knowledge answers may append one progressive qualification question.
+        // Clarifications must not be overloaded with personal-data questions.
+        if (($qualification['active'] ?? false)
+            && ($qualification['next_question'] ?? null)
+            && ! in_array($type, ['clarification', 'conversational_intent', 'provider_unavailable'], true)
+        ) {
+            $body = $this->progressiveQualification->applyToAssistantReply(
+                $body,
+                $type,
+                $qualification,
+                $qualification['lead'] ?? $conversation->lead,
+                null,
+            );
         }
 
         $reply = DB::transaction(function () use ($session, $conversation, $visitorMessage, $body, $type, $understanding, $knowledge, $countAsFailure): Message {
@@ -865,6 +993,16 @@ class ConversationService
 
             return $message;
         });
+
+        if (($qualification['active'] ?? false) && ($qualification['next_question'] ?? null)) {
+            $this->progressiveQualification->markAskedIfEmitted(
+                $qualification['lead'] ?? $conversation->fresh()->lead,
+                $qualification['next_field'] ?? null,
+                $qualification['next_question'] ?? null,
+                (string) $reply->body,
+                $reply,
+            );
+        }
 
         $handoff = $this->handoffPromotion->evaluate($conversation->fresh(), (string) $visitorMessage->body, $reply, $knowledge);
 
