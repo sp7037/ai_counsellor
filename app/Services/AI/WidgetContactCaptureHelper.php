@@ -37,7 +37,7 @@ class WidgetContactCaptureHelper
                 return [
                     'active' => true,
                     'next_field' => 'contact_name_mobile',
-                    'next_question' => 'May I know your name and mobile number so an IRME counsellor can assist you later?',
+                    'next_question' => 'May I know your name and mobile number so a counsellor can assist you later?',
                 ];
             }
 

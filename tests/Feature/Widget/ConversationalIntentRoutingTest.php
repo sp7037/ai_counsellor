@@ -118,6 +118,7 @@ class ConversationalIntentRoutingTest extends TestCase
 
         $this->mock(KnowledgeRetrievalContract::class, function (MockInterface $mock): void {
             $mock->shouldNotReceive('searchPublished');
+            $mock->shouldNotReceive('searchWithUnderstanding');
         });
         $this->mock(AiConversationOrchestrator::class, function (MockInterface $mock): void {
             $mock->shouldNotReceive('respond');
@@ -142,7 +143,7 @@ class ConversationalIntentRoutingTest extends TestCase
         $token = $this->widgetSessionToken($key);
 
         $this->mock(KnowledgeRetrievalContract::class, function (MockInterface $mock) use ($tenant): void {
-            $mock->shouldReceive('searchPublished')
+            $mock->shouldReceive('searchWithUnderstanding')
                 ->times(3)
                 ->withArgs(fn ($actualTenant, string $query): bool => $actualTenant->is($tenant)
                     && in_array($query, [
@@ -150,7 +151,18 @@ class ConversationalIntentRoutingTest extends TestCase
                         'Hello, what documents are required?',
                         'Thanks, what is the admission deadline?',
                     ], true))
-                ->andReturn([]);
+                ->andReturnUsing(function ($actualTenant, string $query) {
+                    $understanding = app(\App\Services\Knowledge\QueryUnderstandingService::class)
+                        ->understand($query);
+
+                    return [
+                        'items' => [],
+                        'understanding' => $understanding,
+                        'by_intent' => [],
+                        'missing_intents' => $understanding->intents !== [] ? $understanding->intents : ['overview'],
+                    ];
+                });
+            $mock->shouldReceive('searchPublished')->andReturn([]);
         });
 
         foreach ([

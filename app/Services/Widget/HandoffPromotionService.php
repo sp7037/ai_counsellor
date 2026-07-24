@@ -10,6 +10,17 @@ use App\Models\Message;
 class HandoffPromotionService
 {
     /**
+     * Assistant metadata types that count as terminal retrieval/provider fallbacks.
+     *
+     * @var list<string>
+     */
+    public const FALLBACK_METADATA_TYPES = [
+        'knowledge_fallback',
+        'provider_unavailable',
+        'provider_fallback',
+    ];
+
+    /**
      * @return array{prominent: bool, reason: ?string}
      */
     public function evaluate(
@@ -35,13 +46,19 @@ class HandoffPromotionService
             return ['prominent' => true, 'reason' => 'high_risk'];
         }
 
-        if ($knowledge === [] && $this->repeatedFallbackCount($conversation) >= 2) {
+        $threshold = max(2, (int) config('knowledge.fallback.contact_after_failures', 2));
+
+        if ($knowledge === [] && $this->repeatedFallbackCount($conversation) >= $threshold) {
             return ['prominent' => true, 'reason' => 'repeated_fallback'];
         }
 
         if ($reply !== null && $this->isAiFallbackReply($reply)) {
-            $fallbackCount = $this->repeatedFallbackCount($conversation) + 1;
-            if ($fallbackCount >= 2) {
+            $fallbackCount = $this->repeatedFallbackCount($conversation);
+            // Current reply may not yet be counted if evaluate runs before persist refresh.
+            if (! $this->messageAlreadyCounted($conversation, $reply)) {
+                $fallbackCount++;
+            }
+            if ($fallbackCount >= $threshold) {
                 return ['prominent' => true, 'reason' => 'repeated_fallback'];
             }
         }
@@ -52,6 +69,56 @@ class HandoffPromotionService
     public function isExplicitHumanRequest(string $message): bool
     {
         return $this->explicitHumanRequest($message);
+    }
+
+    public function repeatedFallbackCount(Conversation $conversation): int
+    {
+        return $conversation->messages()
+            ->whereIn('role', [MessageRole::Assistant->value, MessageRole::System->value])
+            ->get(['id', 'role', 'body', 'metadata'])
+            ->filter(fn (Message $message): bool => $this->isAiFallbackReply($message))
+            ->count();
+    }
+
+    public function isAiFallbackReply(Message $reply): bool
+    {
+        $role = $reply->role instanceof MessageRole
+            ? $reply->role->value
+            : (string) $reply->role;
+
+        if (! in_array($role, [MessageRole::Assistant->value, MessageRole::System->value], true)) {
+            return false;
+        }
+
+        $metadata = is_array($reply->metadata) ? $reply->metadata : [];
+        $type = (string) ($metadata['type'] ?? '');
+
+        if (in_array($type, ['counselling_continuity', 'clarification', 'partial_answer', 'knowledge_answer', 'handoff_offer', 'conversational_reply', 'contact_saved'], true)) {
+            return false;
+        }
+
+        if (in_array($type, self::FALLBACK_METADATA_TYPES, true)) {
+            return true;
+        }
+
+        // Legacy rows without typed metadata: keep body heuristics for older System/Assistant fallbacks.
+        $body = strtolower((string) $reply->body);
+
+        return str_contains($body, 'temporarily unavailable')
+            || str_contains($body, 'try again shortly')
+            || (
+                str_contains($body, 'contact our team')
+                && (str_contains($body, 'whatsapp') || str_contains($body, 'enquiry form'))
+            );
+    }
+
+    private function messageAlreadyCounted(Conversation $conversation, Message $reply): bool
+    {
+        if ($reply->id === null) {
+            return false;
+        }
+
+        return $conversation->messages()->whereKey($reply->id)->exists();
     }
 
     private function explicitHumanRequest(string $message): bool
@@ -102,36 +169,5 @@ class HandoffPromotionService
         }
 
         return false;
-    }
-
-    private function repeatedFallbackCount(Conversation $conversation): int
-    {
-        return $conversation->messages()
-            ->where('role', MessageRole::System->value)
-            ->where(function ($query): void {
-                $query->where('body', 'like', '%temporarily unavailable%')
-                    ->orWhere('body', 'like', '%try again shortly%')
-                    ->orWhere('body', 'like', '%contact our team%');
-            })
-            ->count();
-    }
-
-    private function isAiFallbackReply(Message $reply): bool
-    {
-        if ($reply->role !== MessageRole::System) {
-            return false;
-        }
-
-        $metadata = is_array($reply->metadata) ? $reply->metadata : [];
-
-        if (($metadata['type'] ?? null) === 'counselling_continuity') {
-            return false;
-        }
-
-        $body = strtolower((string) $reply->body);
-
-        return str_contains($body, 'temporarily unavailable')
-            || str_contains($body, 'try again shortly')
-            || str_contains($body, 'contact our team');
     }
 }

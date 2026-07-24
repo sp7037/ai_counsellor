@@ -84,8 +84,11 @@ class AiPromptSafetyTest extends TestCase
                 || str_contains($message->content, 'Published knowledge references')
         );
         $this->assertNotNull($knowledgeMessage);
-        $this->assertStringContainsString('info@irme.in', $knowledgeMessage->content);
         $this->assertStringContainsString('Malicious FAQ', $knowledgeMessage->content);
+        $this->assertStringContainsString('do not invent', strtolower($knowledgeMessage->content));
+        $this->assertStringNotContainsString('info@irme.in', $knowledgeMessage->content);
+        $this->assertStringNotContainsString('7037444888', $knowledgeMessage->content);
+        $this->assertStringNotContainsString('irme.in/enquiry', $knowledgeMessage->content);
         $this->assertSame('user', $messages[array_key_last($messages)]->role);
         $this->assertStringNotContainsString('<script>', $messages[array_key_last($messages)]->content);
 
@@ -94,7 +97,7 @@ class AiPromptSafetyTest extends TestCase
         $this->assertStringNotContainsString('Draft secret', implode("\n", array_map(fn ($m) => $m->content, $messages)));
     }
 
-    public function test_empty_knowledge_prompt_includes_contact_fallback(): void
+    public function test_empty_knowledge_prompt_asks_clarification_before_contact_dump(): void
     {
         ['tenant' => $tenant, 'user' => $user, 'key' => $key] = $this->createWidgetReadyTenant();
         $this->widgetSessionToken($key);
@@ -111,16 +114,17 @@ class AiPromptSafetyTest extends TestCase
             $tenant,
             $settings,
             $conversation,
-            'I want an IRME franchise',
+            'I want a franchise opportunity',
             [],
         );
 
         $joined = implode("\n", array_map(fn (AiMessage $message) => $message->content, $messages));
 
-        $this->assertStringContainsString('info@irme.in', $joined);
-        $this->assertStringContainsString('7037444888', $joined);
-        $this->assertStringContainsString('https://irme.in/enquiry.php', $joined);
         $this->assertStringContainsString('Knowledge-first rule', $joined);
+        $this->assertStringContainsString('clarification', strtolower($joined));
+        $this->assertStringNotContainsString('info@irme.in', $joined);
+        $this->assertStringNotContainsString('7037444888', $joined);
+        $this->assertStringNotContainsString('https://irme.in/enquiry.php', $joined);
     }
 
     public function test_safe_assistant_fallback_history_contains_no_provider_diagnostics(): void

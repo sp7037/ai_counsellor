@@ -57,9 +57,9 @@ class WidgetInquiryRecommendationHelper
         $url = (string) ($assessment['url'] ?? '');
 
         return implode("\n", [
-            'Optional IRME enquiry form (suggest gently once, never force):',
+            'Optional enquiry form (suggest gently once, never force):',
             'Answer the visitor question first using published knowledge.',
-            'You may add one brief optional sentence that they can also share details at '.$url.' if they want an IRME expert counsellor to call back later.',
+            'You may add one brief optional sentence that they can also share details at '.$url.' if they want a counsellor to call back later.',
             'Do not require the form, do not say they must fill it, and do not skip answering their question.',
             'Include the full URL '.$url.' when you mention the form so it is clickable.',
             'End with a helpful follow-up question about their course or admission query — not about the form.',

@@ -20,6 +20,7 @@ class ChatLeadExtractionService
     public function processMessage(Tenant $tenant, Conversation $conversation, string $message): ?Lead
     {
         $extracted = $this->extractFromMessage($message);
+        $extracted = $this->applyTenantAliasProgramme($tenant, $conversation, $message, $extracted);
 
         $conversation->loadMissing('lead');
 
@@ -152,13 +153,12 @@ class ChatLeadExtractionService
         }
 
         if (preg_match('/\b(mbbs|bds|md|ms)\b/i', $message, $matches)) {
+            // Medical abbreviations appearing in visitor text become programme labels.
+            // Tenant course aliases are applied in processMessage via conversation tenant.
             $extracted['programme_interest'] = strtoupper($matches[1]);
-            $extracted['service_interest'] = 'MBBS Abroad';
-        }
-
-        if (preg_match('/\bcms[\s-]*ed\b/i', $message)) {
-            $extracted['programme_interest'] = 'CMS ED';
-            $extracted['service_interest'] = 'CMS ED Course';
+            if (empty($extracted['service_interest'])) {
+                $extracted['service_interest'] = 'Medical programme';
+            }
         }
 
         $countries = [
@@ -297,12 +297,17 @@ class ChatLeadExtractionService
             (string) ($extracted['service_interest'] ?? ''),
         ])));
 
-        return str_contains($haystack, 'mbbs')
-            || str_contains($haystack, 'medical abroad')
+        if (($extracted['programme_interest'] ?? null) !== null || ($extracted['service_interest'] ?? null) !== null) {
+            return true;
+        }
+
+        return str_contains($haystack, 'medical abroad')
             || str_contains($haystack, 'study medicine')
-            || str_contains($haystack, 'cms ed')
-            || str_contains($haystack, 'cms-ed')
-            || (str_contains($haystack, 'cms') && preg_match('/\bed\b/', $haystack));
+            || (str_contains($haystack, 'abroad') && (
+                str_contains($haystack, 'doctor')
+                || str_contains($haystack, 'medicine')
+                || str_contains($haystack, 'neet')
+            ));
     }
 
     private function shouldEnsureLeadForEngagement(Conversation $conversation, string $message): bool
@@ -339,6 +344,16 @@ class ChatLeadExtractionService
 
     private function detectProgrammeInterest(Conversation $conversation, string $latestMessage): ?string
     {
+        $conversation->loadMissing('tenant');
+        $tenant = $conversation->tenant;
+        if ($tenant instanceof Tenant) {
+            $alias = app(\App\Services\Knowledge\KnowledgeAliasResolver::class)
+                ->resolve($tenant, $latestMessage, $conversation->tenant_site_id);
+            if (in_array($alias['status'], ['exact', 'alias', 'normalised'], true) && ($alias['hits'][0]['canonical_label'] ?? null)) {
+                return (string) $alias['hits'][0]['canonical_label'];
+            }
+        }
+
         $text = strtolower($conversation->messages()
             ->where('role', MessageRole::Visitor->value)
             ->orderByDesc('id')
@@ -348,15 +363,39 @@ class ChatLeadExtractionService
             ->filter(fn ($body) => is_string($body) && trim($body) !== '')
             ->implode(' '));
 
-        if (preg_match('/\bcms[\s-]*ed\b/i', $text)) {
-            return 'CMS ED';
-        }
-
-        if (preg_match('/\bmbbs\b/i', $text)) {
-            return 'MBBS';
+        if (preg_match('/\b(mbbs|bds|md|ms)\b/i', $text, $matches)) {
+            return strtoupper($matches[1]);
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $extracted
+     * @return array<string, mixed>
+     */
+    private function applyTenantAliasProgramme(
+        Tenant $tenant,
+        Conversation $conversation,
+        string $message,
+        array $extracted,
+    ): array {
+        $alias = app(\App\Services\Knowledge\KnowledgeAliasResolver::class)
+            ->resolve($tenant, $message, $conversation->tenant_site_id);
+
+        if (! in_array($alias['status'], ['exact', 'alias', 'normalised'], true)) {
+            return $extracted;
+        }
+
+        $label = trim((string) ($alias['hits'][0]['canonical_label'] ?? ''));
+        if ($label === '') {
+            return $extracted;
+        }
+
+        $extracted['programme_interest'] = $extracted['programme_interest'] ?? $label;
+        $extracted['service_interest'] = $extracted['service_interest'] ?? $label.' course';
+
+        return $extracted;
     }
 
     private function buildEngagementSummary(Conversation $conversation, string $message): string

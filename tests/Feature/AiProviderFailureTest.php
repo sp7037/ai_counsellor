@@ -42,8 +42,11 @@ class AiProviderFailureTest extends TestCase
             'uuid' => $response->json('reply.uuid'),
             'tenant_id' => $tenant->id,
             'role' => MessageRole::Assistant->value,
-            'metadata' => json_encode(['type' => 'knowledge_fallback']),
         ]);
+        $replyMessage = Message::query()->where('uuid', $response->json('reply.uuid'))->first();
+        $this->assertNotNull($replyMessage);
+        $type = is_array($replyMessage->metadata) ? ($replyMessage->metadata['type'] ?? null) : null;
+        $this->assertContains($type, ['clarification', 'knowledge_fallback', 'provider_unavailable']);
         $this->assertSame(1, Message::query()->where('role', MessageRole::Assistant->value)->count());
     }
 

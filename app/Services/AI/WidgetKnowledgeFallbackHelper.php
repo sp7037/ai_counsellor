@@ -2,31 +2,66 @@
 
 namespace App\Services\AI;
 
+use App\Models\Tenant;
+use App\Services\Knowledge\KnowledgeEvidenceComposer;
+use App\Services\Knowledge\TenantContactResolver;
+
+/**
+ * Knowledge-gap and staged fallback replies. Contact channels come from tenant/config
+ * resolution only — never from baked institution defaults.
+ */
 class WidgetKnowledgeFallbackHelper
 {
+    public function __construct(
+        private readonly TenantContactResolver $contacts,
+        private readonly KnowledgeEvidenceComposer $composer,
+    ) {}
+
     public function isEnabled(): bool
     {
         return (bool) config('widget.knowledge_fallback.enabled', true);
     }
 
+    /**
+     * @deprecated Prefer resolveContacts(?Tenant) — kept for call sites that read platform config.
+     */
     public function email(): string
     {
-        return (string) config('widget.knowledge_fallback.email', 'info@irme.in');
+        return (string) (config('widget.knowledge_fallback.email') ?: '');
     }
 
     public function whatsapp(): string
     {
-        return (string) config('widget.knowledge_fallback.whatsapp', '+91-7037444888');
+        return (string) (config('widget.knowledge_fallback.whatsapp') ?: '');
     }
 
     public function inquiryFormUrl(): string
     {
-        return (string) config('widget.knowledge_fallback.inquiry_form_url', 'https://irme.in/enquiry.php');
+        return (string) (config('widget.knowledge_fallback.inquiry_form_url')
+            ?: config('widget.inquiry_form.url')
+            ?: '');
     }
 
     public function responseTimeLabel(): string
     {
-        return (string) config('widget.knowledge_fallback.response_time', '2 hours');
+        return (string) (config('widget.knowledge_fallback.response_time') ?: '2 hours');
+    }
+
+    /**
+     * @return array{email: ?string, whatsapp: ?string, inquiry_form_url: ?string, response_time: ?string}
+     */
+    public function resolveContacts(?Tenant $tenant = null): array
+    {
+        if ($tenant !== null) {
+            return $this->contacts->forTenant($tenant);
+        }
+
+        return [
+            'email' => $this->nullableConfig($this->email()),
+            'whatsapp' => $this->nullableConfig($this->whatsapp()),
+            'inquiry_form_url' => $this->nullableConfig($this->inquiryFormUrl()),
+            'response_time' => $this->nullableConfig($this->responseTimeLabel()) ?? '2 hours',
+        ];
     }
 
     public function isLikelyOutOfScope(string $message): bool
@@ -47,7 +82,7 @@ class WidgetKnowledgeFallbackHelper
     /**
      * @param  array<int, array<string, mixed>>  $knowledge
      */
-    public function toPromptBlock(array $knowledge, string $visitorMessage): string
+    public function toPromptBlock(array $knowledge, string $visitorMessage, int $failureCount = 0): string
     {
         if (! $this->isEnabled()) {
             return $this->legacyEmptyKnowledgeBlock($knowledge);
@@ -56,60 +91,111 @@ class WidgetKnowledgeFallbackHelper
         $lines = [
             'Knowledge-first rule: always check the published references below before answering.',
             'If a reference directly answers the question, give that exact answer — fees, eligibility, documents, admission steps, and links.',
+            'When only some requested facts are present, answer the verified parts, clearly mark unverified parts, and ask one useful follow-up. Do not invent facts.',
         ];
 
         if ($knowledge === []) {
             $lines[] = 'No published knowledge matched this query.';
             $lines[] = 'Do NOT invent fees, franchise terms, complaint procedures, eligibility, or guarantees.';
+            $threshold = (int) config('knowledge.fallback.contact_after_failures', 2);
+            if ($failureCount < $threshold && (bool) config('knowledge.fallback.clarification_first', true)) {
+                $lines[] = 'Ask one short clarification (for example which course or location) — do NOT list email, WhatsApp, or enquiry-form contact options yet.';
+            } else {
+                $lines[] = $this->fallbackInstruction(null);
+            }
         } else {
             $lines[] = 'If none of the references below actually answer the visitor question, do NOT guess or reuse unrelated references.';
+            $lines[] = $this->fallbackInstruction(null);
         }
 
-        $lines[] = $this->fallbackInstruction();
-
         if ($this->isLikelyOutOfScope($visitorMessage)) {
-            $lines[] = 'This question appears outside course/admission FAQs (for example franchise, student complaint, jobs, or legal matters). Use the fallback reply below — do not give a course counselling answer.';
+            $lines[] = 'This question appears outside course/admission FAQs (for example franchise, student complaint, jobs, or legal matters). Prefer a brief clarification or human-help offer — do not invent counselling answers.';
         }
 
         return implode("\n", $lines);
     }
 
-    public function fallbackInstruction(): string
+    public function fallbackInstruction(?Tenant $tenant = null): string
     {
-        return implode("\n", [
-            'When you cannot answer from published knowledge, reply professionally using this structure:',
-            '1) One short opening line acknowledging their topic and that verified details are not in chat.',
-            '2) Up to three bullet lines (•) with these EXACT contact options:',
-            '   • Contact our team by email; we aim to respond within '.$this->responseTimeLabel().': '.$this->email(),
-            '   • For a quicker response, contact us on WhatsApp: '.$this->whatsapp(),
-            '   • For course or admission questions, ask me here or use the enquiry form below: '.$this->inquiryFormUrl(),
-            '3) One brief follow-up question on its own final line (for example, ask if they have a course-related question).',
-            'Do not say "published knowledge does not list" without also giving the contact options above.',
-        ]);
+        $contacts = $this->resolveContacts($tenant);
+        $lines = [
+            'When you cannot answer from published knowledge after clarification has already been attempted, reply professionally:',
+            '1) One short opening line acknowledging the topic and that verified details are not in chat.',
+        ];
+
+        if ($this->contacts->hasAnyContact($contacts)) {
+            $lines[] = '2) Offer human help using only these configured channels (omit any missing channel):';
+            if (! empty($contacts['email'])) {
+                $lines[] = '   • Email (aim to respond within '.($contacts['response_time'] ?: '2 hours').'): '.$contacts['email'];
+            }
+            if (! empty($contacts['whatsapp'])) {
+                $lines[] = '   • WhatsApp: '.$contacts['whatsapp'];
+            }
+            if (! empty($contacts['inquiry_form_url'])) {
+                $lines[] = '   • Enquiry form: '.$contacts['inquiry_form_url'];
+            }
+        } else {
+            $lines[] = '2) Invite the visitor to clarify the course/service or request a human counsellor — do not invent contact details.';
+        }
+
+        $lines[] = '3) One brief follow-up question on its own final line.';
+
+        return implode("\n", $lines);
     }
 
-    public function reply(?string $topicHint = null): string
+    /**
+     * Stage-2+ contact-capable fallback when contacts are configured; otherwise a neutral message.
+     */
+    public function reply(?string $topicHint = null, ?Tenant $tenant = null): string
     {
         $topicHint = trim((string) $topicHint);
+        $contacts = $this->resolveContacts($tenant);
 
         $opening = $topicHint !== ''
             ? 'I do not have verified details about '.$topicHint.' in our chat knowledge base.'
             : 'I do not have verified details on this topic in our chat knowledge base.';
 
+        if (! $this->contacts->hasAnyContact($contacts)) {
+            return $opening."\n\nPlease clarify the course or service you are asking about, or ask to speak with a counsellor.";
+        }
+
+        $bullets = [];
+        if (! empty($contacts['email'])) {
+            $bullets[] = '• Contact our team by email; we aim to respond within '.($contacts['response_time'] ?: '2 hours').': '.$contacts['email'];
+        }
+        if (! empty($contacts['whatsapp'])) {
+            $bullets[] = '• For a quicker response, contact us on WhatsApp: '.$contacts['whatsapp'];
+        }
+        if (! empty($contacts['inquiry_form_url'])) {
+            $bullets[] = '• For course or admission questions, ask me here or use the enquiry form below: '.$contacts['inquiry_form_url'];
+        }
+
         return implode("\n\n", [
             $opening,
-            '• Contact our team by email; we aim to respond within '.$this->responseTimeLabel().': '.$this->email()
-                ."\n".'• For a quicker response, contact us on WhatsApp: '.$this->whatsapp()
-                ."\n".'• For course or admission questions, ask me here or use the enquiry form below: '.$this->inquiryFormUrl(),
+            implode("\n", $bullets),
             'Do you have a course or admission question I can help with here?',
         ]);
+    }
+
+    public function clarificationReply(
+        ?string $type,
+        ?string $entity,
+        ?string $location,
+        string $languageStyle = 'english',
+    ): string {
+        return $this->composer->composeClarification($type, $entity, $location, $languageStyle);
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $knowledge
      */
-    public function enhanceReplyIfNeeded(string $reply, array $knowledge, string $visitorMessage): string
-    {
+    public function enhanceReplyIfNeeded(
+        string $reply,
+        array $knowledge,
+        string $visitorMessage,
+        int $failureCount = 0,
+        ?Tenant $tenant = null,
+    ): string {
         if (! $this->isEnabled()) {
             return $reply;
         }
@@ -126,7 +212,12 @@ class WidgetKnowledgeFallbackHelper
             return $reply;
         }
 
-        return $this->reply($this->topicHintFromMessage($visitorMessage));
+        $threshold = (int) config('knowledge.fallback.contact_after_failures', 2);
+        if ($failureCount < $threshold && (bool) config('knowledge.fallback.clarification_first', true)) {
+            return $this->clarificationReply('course', null, null, 'english');
+        }
+
+        return $this->reply($this->topicHintFromMessage($visitorMessage), $tenant);
     }
 
     /**
@@ -190,23 +281,7 @@ class WidgetKnowledgeFallbackHelper
         $haystack = strtolower($title.' '.$excerpt);
 
         if (str_contains($haystack, 'syllabus')) {
-            if (str_contains($haystack, 'cms ed') || str_contains($haystack, 'cmsed')) {
-                return 'The CMS ED syllabus PDF is available directly from IRME Institute — you can download it now.';
-            }
-
-            if (str_contains($haystack, 'bnys')) {
-                return 'The BNYS syllabus PDF is available directly from IRME Institute — you can download it now.';
-            }
-
-            if (str_contains($haystack, 'dnys')) {
-                return 'The DNYS syllabus PDF is available directly from IRME Institute — you can download it now.';
-            }
-
-            if (str_contains($haystack, 'cupping') || str_contains($haystack, 'hijama')) {
-                return 'The Cupping Therapy (Hijama) syllabus PDF is available directly from IRME Institute — you can download it now.';
-            }
-
-            return 'The syllabus PDF is available directly from IRME Institute — you can download it now.';
+            return 'The syllabus details from published knowledge are available below.';
         }
 
         return 'Here are the published details you asked for.';
@@ -239,13 +314,16 @@ class WidgetKnowledgeFallbackHelper
     public function replyAlreadyContainsFallback(string $reply): bool
     {
         $lower = strtolower($reply);
+        $email = strtolower($this->email());
         $whatsappDigits = preg_replace('/\D+/', '', $this->whatsapp()) ?? '';
 
-        return str_contains($lower, strtolower($this->email()))
-            && (
-                str_contains($lower, 'whatsapp')
-                || ($whatsappDigits !== '' && str_contains(preg_replace('/\D+/', '', $lower) ?? '', $whatsappDigits))
-            );
+        if ($email !== '' && str_contains($lower, $email)) {
+            return str_contains($lower, 'whatsapp')
+                || ($whatsappDigits !== '' && str_contains(preg_replace('/\D+/', '', $lower) ?? '', $whatsappDigits));
+        }
+
+        return str_contains($lower, 'clarify the course or service')
+            || str_contains($lower, 'speak with a counsellor');
     }
 
     private function isContactCaptureStyleReply(string $reply): bool
@@ -302,10 +380,13 @@ class WidgetKnowledgeFallbackHelper
             return '';
         }
 
-        return implode("\n", [
-            'No published knowledge matched this query.',
-            'Say you do not have verified details for this specific question yet.',
-            'Do not invent fees, eligibility rules, institution names, university names, durations, or admission guarantees.',
-        ]);
+        return 'No published knowledge matched. Do not invent facts. Ask a clarifying question.';
+    }
+
+    private function nullableConfig(string $value): ?string
+    {
+        $value = trim($value);
+
+        return $value !== '' ? $value : null;
     }
 }

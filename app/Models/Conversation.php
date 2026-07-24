@@ -42,6 +42,7 @@ use Illuminate\Support\Str;
     'human_released_at',
     'closed_at',
     'close_reason',
+    'metadata',
 ])]
 class Conversation extends Model
 {
@@ -75,6 +76,7 @@ class Conversation extends Model
             'human_released_at' => 'datetime',
             'closed_at' => 'datetime',
             'counsellor_unread_count' => 'integer',
+            'metadata' => 'array',
         ];
     }
 

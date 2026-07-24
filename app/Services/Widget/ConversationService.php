@@ -24,6 +24,8 @@ use App\Services\Billing\UsageTrackingService;
 use App\Services\Billing\WidgetEntitlementService;
 use App\Services\Widget\BrowserLocationResolver;
 use App\Services\Conversations\ConversationMessageService;
+use App\Services\Knowledge\ConversationKnowledgeContextService;
+use App\Services\Knowledge\KnowledgeEvidenceComposer;
 use App\Services\Leads\ChatLeadExtractionService;
 use App\Services\Leads\LeadMetadataUpdateService;
 use App\Services\Leads\LeadNameGuard;
@@ -37,6 +39,8 @@ class ConversationService
     public function __construct(
         private readonly AiConversationOrchestrator $orchestrator,
         private readonly KnowledgeRetrievalContract $knowledgeRetrieval,
+        private readonly ConversationKnowledgeContextService $knowledgeContext,
+        private readonly KnowledgeEvidenceComposer $evidenceComposer,
         private readonly AiIdempotencyCoordinator $idempotency,
         private readonly ConversationMessageService $conversationMessages,
         private readonly WidgetEntitlementService $widgetEntitlements,
@@ -234,13 +238,40 @@ class ConversationService
             ];
         }
 
-        $knowledge = $this->knowledgeRetrieval->searchPublished(
+        $searchBundle = $this->knowledgeRetrieval->searchWithUnderstanding(
             $session->tenant,
             $body,
             (int) config('ai.max_knowledge_items', 6),
             $session->tenant_site_id,
             $conversation,
         );
+        $knowledge = $searchBundle['items'];
+        $understanding = $searchBundle['understanding'];
+        $missingIntents = $searchBundle['missing_intents'];
+        $byIntent = $searchBundle['by_intent'];
+        $contextState = $this->knowledgeContext->get($conversation);
+        $failureCount = (int) ($contextState['consecutive_retrieval_failures'] ?? 0);
+        $contactThreshold = (int) config('knowledge.fallback.contact_after_failures', 2);
+
+        // Deterministic clarification / location / partial paths (no provider tokens).
+        $deterministic = $this->maybeDeterministicKnowledgeReply(
+            $session,
+            $conversation,
+            $body,
+            $understanding,
+            $knowledge,
+            $byIntent,
+            $missingIntents,
+            $failureCount,
+            $contactThreshold,
+            $resolved['visitor_message'],
+            $subscription,
+            $reserved,
+        );
+
+        if ($deterministic !== null) {
+            return $deterministic;
+        }
 
         $aiResult = $this->orchestrator->respond(
             tenant: $session->tenant,
@@ -259,7 +290,7 @@ class ConversationService
             }
         }
 
-        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body, $knowledge): Message {
+        $reply = DB::transaction(function () use ($session, $conversation, $aiResult, $contactCapturedThisMessage, $counsellingAssessment, $context, $body, $knowledge, $failureCount, $understanding): Message {
             $conversation->update([
                 'last_message_at' => now(),
                 'last_visitor_message_at' => now(),
@@ -267,13 +298,18 @@ class ConversationService
 
             if ($aiResult['status'] === 'success' && is_string($aiResult['content'])) {
                 if ($aiResult['run']->message !== null) {
-                    return $aiResult['run']->message;
+                    $assistant = $aiResult['run']->message;
+                    $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, 'knowledge_answer');
+
+                    return $assistant;
                 }
 
                 $content = $this->knowledgeFallback->enhanceReplyIfNeeded(
                     $aiResult['content'],
                     $knowledge,
                     $body,
+                    $failureCount,
+                    $session->tenant,
                 );
 
                 $finalized = app(AiIdempotencyCoordinator::class)->finalizeSuccess(
@@ -281,7 +317,19 @@ class ConversationService
                     $content,
                 );
 
-                return $finalized['assistant'];
+                $type = $knowledge === [] ? 'clarification' : 'knowledge_answer';
+                if ($this->knowledgeFallback->replyAlreadyContainsFallback($content)
+                    || (($failureCount + 1) >= (int) config('knowledge.fallback.contact_after_failures', 2) && $knowledge === [])) {
+                    $type = 'knowledge_fallback';
+                }
+
+                $assistant = $finalized['assistant'];
+                $meta = is_array($assistant->metadata) ? $assistant->metadata : [];
+                $meta['type'] = $meta['type'] ?? $type;
+                $assistant->forceFill(['metadata' => $meta])->save();
+                $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, $type);
+
+                return $assistant->fresh();
             }
 
             if ($aiResult['status'] !== 'success') {
@@ -320,25 +368,39 @@ class ConversationService
                 ]);
             }
 
-            $knowledgeFallback = $this->buildKnowledgeFallbackReply($knowledge);
+            $knowledgeFallback = $this->buildKnowledgeFallbackReply(
+                $knowledge,
+                $failureCount,
+                $session->tenant,
+                $understanding->languageStyle ?? 'english',
+                true,
+            );
 
             if ($knowledgeFallback !== null) {
-                return Message::query()->create([
+                $type = 'knowledge_fallback';
+
+                $message = Message::query()->create([
                     'tenant_id' => $session->tenant_id,
                     'conversation_id' => $conversation->id,
                     'role' => MessageRole::Assistant->value,
                     'body' => $knowledgeFallback,
-                    'metadata' => ['type' => 'knowledge_fallback'],
+                    'metadata' => ['type' => $type],
                 ]);
+                $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, $type);
+
+                return $message;
             }
 
-            return Message::query()->create([
+            $message = Message::query()->create([
                 'tenant_id' => $session->tenant_id,
                 'conversation_id' => $conversation->id,
                 'role' => MessageRole::Assistant->value,
                 'body' => $this->safeFallbackMessage($session->tenant_id),
                 'metadata' => ['type' => 'provider_unavailable'],
             ]);
+            $this->knowledgeContext->incrementFailure($conversation);
+
+            return $message;
         });
 
         $fieldKey = $this->counsellingFlow->fieldKeyFromLabel($counsellingAssessment['next_field'] ?? null);
@@ -584,13 +646,403 @@ class ConversationService
 
     /**
      * @param  array<int, array<string, mixed>>  $knowledge
+     * @param  array<string, array<int, array<string, mixed>>>  $byIntent
+     * @param  list<string>  $missingIntents
+     * @return array<string, mixed>|null
      */
-    private function buildKnowledgeFallbackReply(array $knowledge): ?string
+    private function maybeDeterministicKnowledgeReply(
+        WidgetSession $session,
+        Conversation $conversation,
+        string $body,
+        \App\Services\Knowledge\KnowledgeQueryUnderstanding $understanding,
+        array $knowledge,
+        array $byIntent,
+        array $missingIntents,
+        int $failureCount,
+        int $contactThreshold,
+        Message $visitorMessage,
+        mixed $subscription,
+        bool $reserved,
+    ): ?array {
+        $style = $understanding->languageStyle;
+
+        if ($understanding->isAmbiguous()) {
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $this->evidenceComposer->composeClarification('course', null, $understanding->detectedLocation, $style),
+                'clarification',
+                $understanding,
+                $knowledge,
+                true,
+            );
+        }
+
+        // Unknown short course abbreviations / hinglish interest ("Mujhe xyz krna h") —
+        // not general multi-word questions that should reach the provider.
+        if ($knowledge === []
+            && $this->looksLikeUnknownCourseAbbreviation($body, $understanding)
+            && $understanding->resolvedEntity === null
+            && ! $understanding->isAmbiguous()) {
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $this->evidenceComposer->composeClarification('unresolved_entity', null, null, $style),
+                'clarification',
+                $understanding,
+                $knowledge,
+                true,
+            );
+        }
+
+        $locationIntents = array_intersect($understanding->intents, ['location', 'centre', 'address', 'online', 'delivery_mode']);
+        $hasLocationPreposition = (bool) preg_match('/\b(in|at|mai|mein|near|from)\b/iu', $body);
+        $isBarePlaceQuery = count($understanding->meaningfulTokens) <= 2
+            && $understanding->detectedLocation !== null
+            && $understanding->missingClarification === 'course';
+        if ($understanding->detectedLocation !== null
+            && $understanding->resolvedEntity === null
+            && ($hasLocationPreposition || $isBarePlaceQuery || ($locationIntents !== [] && $hasLocationPreposition))) {
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $this->evidenceComposer->composeLocationAnswer(
+                    'missing_course',
+                    null,
+                    $understanding->detectedLocation,
+                    null,
+                    $style,
+                ),
+                'clarification',
+                $understanding,
+                $knowledge,
+                true,
+            );
+        }
+
+        if ($understanding->detectedLocation !== null
+            && $understanding->resolvedEntity !== null
+            && $locationIntents !== []) {
+            $locationHits = array_merge(
+                $byIntent['location'] ?? [],
+                $byIntent['centre'] ?? [],
+                $byIntent['address'] ?? [],
+            );
+            $onlineHits = array_merge($byIntent['online'] ?? [], $byIntent['delivery_mode'] ?? []);
+            $locationMentionsCity = $this->knowledgeMentionsToken($locationHits, $understanding->detectedLocation);
+
+            if ($locationMentionsCity) {
+                $excerpt = (string) ($locationHits[0]['excerpt'] ?? '');
+                $reply = $this->evidenceComposer->composeLocationAnswer(
+                    'verified_centre',
+                    $understanding->resolvedEntity,
+                    $understanding->detectedLocation,
+                    ['excerpt' => $excerpt],
+                    $style,
+                );
+            } elseif ($this->knowledgeMentionsOnlineDelivery($onlineHits) || $this->knowledgeMentionsOnlineDelivery($knowledge)) {
+                $reply = $this->evidenceComposer->composeLocationAnswer(
+                    'online_only',
+                    $understanding->resolvedEntity,
+                    $understanding->detectedLocation,
+                    ['excerpt' => (string) (($onlineHits[0]['excerpt'] ?? $knowledge[0]['excerpt'] ?? ''))],
+                    $style,
+                );
+            } elseif ($this->knowledgeMentionsOnlineAdmissionOnly($knowledge)) {
+                $reply = $this->evidenceComposer->composeLocationAnswer(
+                    'admission_online_not_study',
+                    $understanding->resolvedEntity,
+                    $understanding->detectedLocation,
+                    null,
+                    $style,
+                );
+            } else {
+                $reply = $this->evidenceComposer->composeLocationAnswer(
+                    'incomplete_inventory',
+                    $understanding->resolvedEntity,
+                    $understanding->detectedLocation,
+                    null,
+                    $style,
+                );
+            }
+
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $reply,
+                $locationMentionsCity || $onlineHits !== [] || $knowledge !== [] ? 'partial_answer' : 'clarification',
+                $understanding,
+                $knowledge,
+                $knowledge === [] && ! $locationMentionsCity,
+            );
+        }
+
+        // Partial multi-intent: some intents found, some missing — answer verified parts without contact dump.
+        $foundMap = [];
+        foreach ($byIntent as $intent => $hits) {
+            if ($hits !== []) {
+                $foundMap[$intent] = (string) ($hits[0]['excerpt'] ?? $hits[0]['title'] ?? '');
+            }
+        }
+        if ($foundMap !== [] && $missingIntents !== [] && count($understanding->intents) > 1) {
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $this->evidenceComposer->composePartialAnswer(
+                    $foundMap,
+                    $missingIntents,
+                    $understanding->resolvedEntity,
+                    $understanding->detectedLocation,
+                    $style,
+                ),
+                'partial_answer',
+                $understanding,
+                $knowledge,
+                false,
+            );
+        }
+
+        // Empty-knowledge first-miss clarification is applied after the provider path
+        // (enhanceReplyIfNeeded / buildKnowledgeFallbackReply) so provider failures,
+        // idempotency, and token reservation remain intact.
+
+        return null;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $knowledge
+     * @return array<string, mixed>
+     */
+    private function finishDeterministicReply(
+        WidgetSession $session,
+        Conversation $conversation,
+        Message $visitorMessage,
+        mixed $subscription,
+        bool $reserved,
+        string $body,
+        string $type,
+        \App\Services\Knowledge\KnowledgeQueryUnderstanding $understanding,
+        array $knowledge,
+        bool $countAsFailure,
+    ): array {
+        if ($subscription !== null && $reserved) {
+            $this->usage->releaseReservation($session->tenant, UsageMetric::AiRuns, $subscription);
+        }
+
+        $reply = DB::transaction(function () use ($session, $conversation, $visitorMessage, $body, $type, $understanding, $knowledge, $countAsFailure): Message {
+            $conversation->update([
+                'last_message_at' => now(),
+                'last_visitor_message_at' => now(),
+            ]);
+
+            $message = Message::query()->create([
+                'tenant_id' => $session->tenant_id,
+                'conversation_id' => $conversation->id,
+                'role' => MessageRole::Assistant->value,
+                'body' => $body,
+                'metadata' => [
+                    'type' => $type,
+                    'triggering_message_uuid' => $visitorMessage->uuid,
+                ],
+            ]);
+
+            $this->syncKnowledgeContextAfterReply($conversation, $understanding, $knowledge, $type, $countAsFailure);
+
+            return $message;
+        });
+
+        $handoff = $this->handoffPromotion->evaluate($conversation->fresh(), (string) $visitorMessage->body, $reply, $knowledge);
+
+        return [
+            'visitor_message' => $visitorMessage,
+            'reply' => $reply,
+            'mode' => $conversation->fresh()->mode->value,
+            'handoff_prominent' => $handoff['prominent'],
+            'show_location_chip' => false,
+        ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $knowledge
+     */
+    private function syncKnowledgeContextAfterReply(
+        Conversation $conversation,
+        \App\Services\Knowledge\KnowledgeQueryUnderstanding $understanding,
+        array $knowledge,
+        string $responseType,
+        bool $countAsFailure = false,
+    ): void {
+        $conversation = $conversation->fresh() ?? $conversation;
+
+        if ($countAsFailure || ($knowledge === [] && in_array($responseType, ['clarification', 'knowledge_fallback', 'provider_unavailable'], true))) {
+            $this->knowledgeContext->incrementFailure($conversation);
+            if ($responseType === 'clarification') {
+                $this->knowledgeContext->rememberClarification(
+                    $conversation,
+                    $understanding->missingClarification ?? 'course',
+                );
+            }
+
+            return;
+        }
+
+        if ($understanding->resolvedEntity !== null && $knowledge !== [] && ! $understanding->isAmbiguous()) {
+            $this->knowledgeContext->rememberSuccessfulEntity(
+                $conversation,
+                $understanding->resolvedEntity,
+                $understanding->resolvedKnowledgeItemId,
+                $understanding->detectedLocation,
+                $understanding->intents[0] ?? null,
+                $knowledge[0]['title'] ?? $understanding->resolvedEntity,
+                true,
+            );
+
+            return;
+        }
+
+        if ($understanding->detectedLocation !== null) {
+            $this->knowledgeContext->rememberLocation($conversation, $understanding->detectedLocation);
+        }
+
+        if ($knowledge !== []) {
+            $this->knowledgeContext->resetFailures($conversation);
+        }
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $hits
+     */
+    private function knowledgeMentionsToken(array $hits, string $token): bool
     {
+        $needle = mb_strtolower($token);
+        foreach ($hits as $hit) {
+            $hay = mb_strtolower((string) ($hit['title'] ?? '').' '.(string) ($hit['excerpt'] ?? ''));
+            if (str_contains($hay, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * True for short unknown-course prompts (e.g. "Mujhe xyz krna h"), not free-form AI questions.
+     */
+    private function looksLikeUnknownCourseAbbreviation(
+        string $body,
+        \App\Services\Knowledge\KnowledgeQueryUnderstanding $understanding,
+    ): bool {
+        if ($understanding->intents !== []) {
+            return false;
+        }
+
+        $tokens = $understanding->meaningfulTokens;
+        if ($tokens === [] || count($tokens) > 2) {
+            return false;
+        }
+
+        $candidate = $tokens[0];
+        if (mb_strlen($candidate) < 2 || mb_strlen($candidate) > 8) {
+            return false;
+        }
+
+        if (preg_match('/\d/', $candidate)) {
+            return false;
+        }
+
+        $lower = mb_strtolower($body);
+        $interestCue = (bool) preg_match(
+            '/\b(mujhe|muje|karna|krna|chahiye|lena|want|interested|course)\b/u',
+            $lower,
+        );
+
+        // Bare programme-code style messages only (e.g. "xyz"), not ordinary English words.
+        $trimmed = trim($body);
+        $pureCode = count($tokens) === 1
+            && strcasecmp($trimmed, $candidate) === 0
+            && (bool) preg_match('/^[a-z0-9]{2,8}$/i', $candidate)
+            && ! preg_match('/[aeiou]/i', $candidate);
+
+        return $interestCue || $pureCode;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $hits
+     */
+    private function knowledgeMentionsOnlineDelivery(array $hits): bool
+    {
+        foreach ($hits as $hit) {
+            $hay = mb_strtolower((string) ($hit['title'] ?? '').' '.(string) ($hit['excerpt'] ?? ''));
+            if (preg_match('/\b(online\s+(?:learning|classes|course|study|mode)|study\s+online|distance\s+learning|hybrid)\b/', $hay)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $hits
+     */
+    private function knowledgeMentionsOnlineAdmissionOnly(array $hits): bool
+    {
+        $admissionOnline = false;
+        $studyOnline = false;
+        foreach ($hits as $hit) {
+            $hay = mb_strtolower((string) ($hit['title'] ?? '').' '.(string) ($hit['excerpt'] ?? ''));
+            if (preg_match('/\b(apply\s+online|online\s+admission|online\s+registration|online\s+enquiry)\b/', $hay)) {
+                $admissionOnline = true;
+            }
+            if (preg_match('/\b(online\s+(?:learning|classes|course|study)|study\s+online)\b/', $hay)) {
+                $studyOnline = true;
+            }
+        }
+
+        return $admissionOnline && ! $studyOnline;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $knowledge
+     */
+    private function buildKnowledgeFallbackReply(
+        array $knowledge,
+        int $failureCount = 0,
+        mixed $tenant = null,
+        string $languageStyle = 'english',
+        bool $providerFailed = false,
+    ): ?string {
         if ($knowledge === []) {
-            return $this->knowledgeFallback->isEnabled()
-                ? $this->knowledgeFallback->reply()
-                : null;
+            if (! $this->knowledgeFallback->isEnabled()) {
+                return null;
+            }
+
+            // Provider failures always use the safe knowledge/contact fallback — staged
+            // clarification applies to retrieval misses, not transport/provider errors.
+            $threshold = (int) config('knowledge.fallback.contact_after_failures', 2);
+            if (
+                ! $providerFailed
+                && $failureCount < $threshold
+                && (bool) config('knowledge.fallback.clarification_first', true)
+            ) {
+                return $this->knowledgeFallback->clarificationReply('course', null, null, $languageStyle);
+            }
+
+            return $this->knowledgeFallback->reply(null, $tenant instanceof \App\Models\Tenant ? $tenant : null);
         }
 
         $excerpt = trim((string) ($knowledge[0]['excerpt'] ?? ''));

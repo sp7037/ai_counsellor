@@ -117,7 +117,7 @@ class CounsellorIntelligencePolishTest extends TestCase
 
         $joined = implode("\n", array_map(fn ($message) => $message->content, $messages));
 
-        $this->assertStringContainsString('Counselling flow (MBBS abroad enquiry detected)', $joined);
+        $this->assertStringContainsString('Counselling flow (medical abroad enquiry detected)', $joined);
         $this->assertStringContainsString('Maximum 120 words and maximum 4 bullet points', $joined);
         $this->assertStringContainsString('Avoid long country lists unless the visitor explicitly asks', $joined);
     }

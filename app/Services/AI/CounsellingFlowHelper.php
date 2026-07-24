@@ -122,7 +122,7 @@ class CounsellingFlowHelper
         $maxBullets = (int) config('ai.counselling_max_bullets', 4);
 
         $lines = [
-            'Counselling flow (MBBS abroad enquiry detected):',
+            'Counselling flow (medical abroad enquiry detected):',
             "Structure each reply as: (1) one short acknowledgement using collected facts, (2) up to {$maxBullets} concise guidance bullets, (3) exactly one complete next question.",
             "Stay within about {$maxWords} words total. Use plain text with at most {$maxBullets} short bullet points.",
             'Answer the visitor question first using published knowledge when available.',
@@ -229,7 +229,7 @@ class CounsellingFlowHelper
         $facts = $this->collectedFactPhrases($context, $metadata);
 
         if ($facts === []) {
-            return 'I can still help with general MBBS abroad guidance.';
+            return 'I can still help with general medical abroad guidance.';
         }
 
         return 'Based on your '.implode(', ', $facts).', the next useful step is to shortlist only NMC-recognised options and verify current fees directly.';
@@ -406,6 +406,8 @@ class CounsellingFlowHelper
             (string) ($context['message_summary'] ?? ''),
         ])));
 
+        // Progressive counselling activates for medical-abroad style enquiries from visitor/context text.
+        // Tenant course aliases populate programme_interest; this gate stays domain-generic.
         if (str_contains($haystack, 'mbbs') || str_contains($haystack, 'medical abroad') || str_contains($haystack, 'study medicine')) {
             return true;
         }

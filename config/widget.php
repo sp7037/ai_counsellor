@@ -35,15 +35,17 @@ return [
 
     'inquiry_form' => [
         'enabled' => (bool) env('WIDGET_INQUIRY_FORM_ENABLED', true),
-        'url' => env('WIDGET_INQUIRY_FORM_URL', 'https://irme.in/enquiry.php'),
+        // Empty by default — set WIDGET_INQUIRY_FORM_URL per deployment (no baked institution URL).
+        'url' => env('WIDGET_INQUIRY_FORM_URL', ''),
         'recommend_after_visitor_messages' => max(1, (int) env('WIDGET_INQUIRY_FORM_AFTER_MESSAGES', 3)),
     ],
 
     'knowledge_fallback' => [
         'enabled' => (bool) env('WIDGET_KNOWLEDGE_FALLBACK_ENABLED', true),
-        'email' => env('WIDGET_KNOWLEDGE_FALLBACK_EMAIL', 'info@irme.in'),
-        'whatsapp' => env('WIDGET_KNOWLEDGE_FALLBACK_WHATSAPP', '+91-7037444888'),
-        'inquiry_form_url' => env('WIDGET_KNOWLEDGE_FALLBACK_INQUIRY_URL', 'https://irme.in/enquiry.php'),
+        // Empty by default — set WIDGET_KNOWLEDGE_FALLBACK_* env overrides per deployment.
+        'email' => env('WIDGET_KNOWLEDGE_FALLBACK_EMAIL', ''),
+        'whatsapp' => env('WIDGET_KNOWLEDGE_FALLBACK_WHATSAPP', ''),
+        'inquiry_form_url' => env('WIDGET_KNOWLEDGE_FALLBACK_INQUIRY_URL', ''),
         'response_time' => env('WIDGET_KNOWLEDGE_FALLBACK_RESPONSE_TIME', '2 hours'),
     ],
 
@@ -65,8 +67,8 @@ return [
     ],
 
     'launcher_card' => [
-        'title' => env('WIDGET_LAUNCHER_CARD_TITLE', 'Need help choosing MBBS abroad?'),
-        'subtitle' => env('WIDGET_LAUNCHER_CARD_SUBTITLE', 'Ask your free admission counsellor about fees, eligibility, documents and country options.'),
+        'title' => env('WIDGET_LAUNCHER_CARD_TITLE', 'Need help with counselling?'),
+        'subtitle' => env('WIDGET_LAUNCHER_CARD_SUBTITLE', 'Ask your free counsellor about fees, eligibility, documents, and admission options.'),
         'cta_text' => env('WIDGET_LAUNCHER_CARD_CTA', 'Start free counselling'),
         'trust_text' => env('WIDGET_LAUNCHER_CARD_TRUST', 'Free guidance • No obligation'),
         'delay_seconds' => max(0, min(30, (int) env('WIDGET_LAUNCHER_CARD_DELAY', 5))),

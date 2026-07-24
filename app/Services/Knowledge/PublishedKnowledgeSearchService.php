@@ -7,33 +7,27 @@ use App\Enums\Conversations\MessageRole;
 use App\Enums\Knowledge\KnowledgeItemStatus;
 use App\Enums\Knowledge\KnowledgeItemType;
 use App\Models\Conversation;
-use App\Models\KnowledgeItem;
 use App\Models\Tenant;
+use Illuminate\Support\Facades\DB;
 
+/**
+ * Ranked, multi-intent published knowledge retrieval (P4B).
+ *
+ * Scoring is documented in documents/architecture/P4B_CONTEXTUAL_KNOWLEDGE_RETRIEVAL.md.
+ * Candidates are fetched with OR token matching; weak matches are filtered by min_score
+ * and entity/intent coverage — not by AND-of-all-query-tokens.
+ */
 class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
 {
-    /** @var array<int, string> */
-    private const TOPIC_FILLER_WORDS = [
-        'full', 'list', 'complete', 'detailed', 'information', 'info',
-        'structure', 'criteria', 'needed', 'specific', 'exact', 'overall',
-        'know', 'tell', 'share', 'provide', 'give',
-    ];
+    public function __construct(
+        private readonly QueryUnderstandingService $queryUnderstanding,
+        private readonly KnowledgeAliasResolver $aliasResolver,
+        private readonly ConversationKnowledgeContextService $knowledgeContext,
+    ) {}
 
-    /** @var array<int, string> */
-    private const STOP_WORDS = [
-        'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
-        'what', 'which', 'who', 'whom', 'how', 'when', 'where', 'why',
-        'do', 'does', 'did', 'can', 'could', 'would', 'should', 'will',
-        'i', 'me', 'my', 'you', 'your', 'we', 'our', 'they', 'their',
-        'or', 'and', 'for', 'in', 'on', 'at', 'to', 'of', 'from', 'with', 'about',
-        'if', 'it', 'its', 'this', 'that', 'have', 'has', 'had',
-        'yes', 'yeah', 'yep', 'yup', 'ok', 'okay', 'sure', 'please', 'thanks', 'thank',
-        'hi', 'hello', 'hey', 'tell', 'know', 'like', 'need',
-        'instead', 'also', 'just', 'well', 'as',
-        'download', 'link', 'links', 'url', 'urls', 'file', 'files', 'send', 'share',
-        'get', 'want', 'need', 'give', 'provided', 'provide', 'available',
-    ];
-
+    /**
+     * @return array<int, array<string, mixed>>
+     */
     public function searchPublished(
         Tenant $tenant,
         string $query,
@@ -41,211 +35,472 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         ?int $tenantSiteId = null,
         ?Conversation $conversation = null,
     ): array {
-        $query = trim($query);
-        $maxQuery = config('knowledge.max_search_query_length', 120);
-        $query = mb_substr($query, 0, $maxQuery);
+        $bundle = $this->searchWithUnderstanding($tenant, $query, $limit, $tenantSiteId, $conversation);
 
-        if ($query === '') {
-            return [];
-        }
-
-        if ($this->isAffirmationOnly($query) && $conversation !== null) {
-            $topics = $this->affirmationTopicsFromConversation($conversation);
-
-            if (count($topics) > 1) {
-                return $this->searchMergedTopicQueries($tenant, $topics, $limit, $tenantSiteId, $conversation);
-            }
-
-            if ($topics !== []) {
-                $query = mb_substr($topics[0], 0, $maxQuery);
-
-                return $this->searchPublishedQuery($tenant, $query, $limit, $tenantSiteId, $conversation, true);
-            }
-        }
-
-        return $this->searchPublishedQuery($tenant, $query, $limit, $tenantSiteId, $conversation);
+        return $bundle['items'];
     }
 
     /**
-     * @return array<int, array<string, mixed>>
+     * @return array{
+     *     items: array<int, array<string, mixed>>,
+     *     understanding: KnowledgeQueryUnderstanding,
+     *     by_intent: array<string, array<int, array<string, mixed>>>,
+     *     missing_intents: list<string>
+     * }
      */
-    private function searchPublishedQuery(
+    public function searchWithUnderstanding(
         Tenant $tenant,
         string $query,
-        int $limit,
-        ?int $tenantSiteId,
-        ?Conversation $conversation,
-        bool $fromAffirmationTopic = false,
+        int $limit = 10,
+        ?int $tenantSiteId = null,
+        ?Conversation $conversation = null,
     ): array {
-        $limit = min($limit, config('knowledge.max_search_results', 20));
-        $messageTokens = $this->searchTokens($query);
-        $matchAnyToken = false;
-        $requiredTokens = $this->expandTokensWithSynonyms(
-            $this->stripTopicFillerTokens(
-                $this->refineSearchTokens($query, $messageTokens),
-            ),
-        );
-
-        if ($fromAffirmationTopic && count($requiredTokens) > 2) {
-            $matchAnyToken = true;
+        $query = trim($query);
+        $maxQuery = (int) config('knowledge.max_search_query_length', 2000);
+        if (mb_strlen($query) > $maxQuery) {
+            $query = mb_substr($query, 0, $maxQuery);
         }
 
-        if ($this->isAffirmationOnly($query) && $conversation !== null) {
-            $topicQuery = $this->topicSearchQueryFromAssistantPrompt($conversation);
+        if ($query === '') {
+            $empty = $this->queryUnderstanding->understand('');
 
-            if ($topicQuery !== null) {
-                $query = $topicQuery;
-                $messageTokens = $this->searchTokens($query);
-                $requiredTokens = $this->expandTokensWithSynonyms($messageTokens);
-                $matchAnyToken = count($requiredTokens) > 2;
-            } elseif ($requiredTokens === []) {
-                $requiredTokens = $this->topicTokensFromAssistantPrompt($conversation);
-                $matchAnyToken = count($requiredTokens) > 1;
+            return ['items' => [], 'understanding' => $empty, 'by_intent' => [], 'missing_intents' => []];
+        }
+
+        // Affirmation follow-ups ("yes", "yes, duration?") reuse topics offered by the last assistant prompt.
+        if ($conversation !== null && $this->isAffirmationOnly($query)) {
+            $topics = $this->affirmationTopicsFromConversation($conversation, $query);
+            if ($topics !== []) {
+                return $this->searchMergedTopicQueries($tenant, $topics, $limit, $tenantSiteId, $conversation);
             }
-        } elseif ($requiredTokens === [] && $conversation !== null) {
-            $requiredTokens = $this->contextTokensFromConversation($conversation, 4);
         }
 
-        if ($requiredTokens === []) {
-            return [];
+        $context = $conversation !== null ? $this->knowledgeContext->get($conversation) : [];
+        $aliasResult = $this->aliasResolver->resolve($tenant, $query, $tenantSiteId);
+        $understanding = $this->queryUnderstanding->understand($query, $context, $aliasResult['hits']);
+
+        if ($aliasResult['status'] === 'ambiguous') {
+            $understanding = new KnowledgeQueryUnderstanding(
+                originalMessage: $understanding->originalMessage,
+                normalisedMessage: $understanding->normalisedMessage,
+                languageStyle: $understanding->languageStyle,
+                meaningfulTokens: $understanding->meaningfulTokens,
+                intents: $understanding->intents,
+                resolvedEntity: null,
+                resolvedKnowledgeItemId: null,
+                detectedLocation: $understanding->detectedLocation,
+                isContextualFollowUp: $understanding->isContextualFollowUp,
+                ambiguityStatus: 'ambiguous',
+                missingClarification: 'course',
+                entityCandidates: $understanding->entityCandidates,
+                entityConfidence: 0.0,
+            );
         }
 
-        $contextTokens = ($conversation !== null && $this->isShortFollowUp($query, $messageTokens))
-            ? $this->contextTokensFromConversation($conversation)
-            : [];
+        $intents = $understanding->intents !== [] ? $understanding->intents : ['overview'];
+        $byIntent = [];
+        $merged = [];
 
-        $escapedPhrase = str_replace(['%', '_'], ['\\%', '\\_'], $query);
-        $phraseLike = '%'.$escapedPhrase.'%';
+        foreach ($intents as $intent) {
+            $hits = $this->searchForIntent(
+                $tenant,
+                $understanding,
+                $intent,
+                max(2, (int) ceil($limit / max(1, count($intents)))),
+                $tenantSiteId,
+            );
+            $byIntent[$intent] = $hits;
+            foreach ($hits as $hit) {
+                $merged[$hit['uuid']] = $hit;
+            }
+        }
 
-        $rows = KnowledgeItem::query()
-            ->where('knowledge_items.tenant_id', $tenant->id)
-            ->where(function ($builder) use ($tenantSiteId): void {
-                $builder->whereNull('knowledge_items.tenant_site_id');
-
-                if ($tenantSiteId !== null) {
-                    $builder->orWhere('knowledge_items.tenant_site_id', $tenantSiteId);
-                }
-            })
-            ->where('status', KnowledgeItemStatus::Published->value)
-            ->whereNotNull('current_version_id')
-            ->join('knowledge_versions', 'knowledge_items.current_version_id', '=', 'knowledge_versions.id')
-            ->where(function ($builder) use ($phraseLike, $requiredTokens, $contextTokens, $matchAnyToken): void {
-                $builder->where(function ($phrase) use ($phraseLike): void {
-                    $phrase->where('knowledge_versions.title', 'like', $phraseLike)
-                        ->orWhere('knowledge_versions.body', 'like', $phraseLike);
-                });
-
-                $builder->orWhere(function ($tokenMatch) use ($requiredTokens, $contextTokens, $matchAnyToken): void {
-                    if ($matchAnyToken) {
-                        $tokenMatch->where(function ($any) use ($requiredTokens): void {
-                            foreach ($requiredTokens as $token) {
-                                $tokenLike = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $token).'%';
-
-                                $any->orWhere('knowledge_versions.title', 'like', $tokenLike)
-                                    ->orWhere('knowledge_versions.body', 'like', $tokenLike);
-                            }
-                        });
-                    } else {
-                        foreach ($requiredTokens as $token) {
-                            $tokenLike = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $token).'%';
-
-                            $tokenMatch->where(function ($inner) use ($tokenLike): void {
-                                $inner->where('knowledge_versions.title', 'like', $tokenLike)
-                                    ->orWhere('knowledge_versions.body', 'like', $tokenLike);
-                            });
-                        }
-                    }
-
-                    if ($contextTokens !== []) {
-                        $tokenMatch->where(function ($contextMatch) use ($contextTokens): void {
-                            foreach ($contextTokens as $token) {
-                                $tokenLike = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $token).'%';
-
-                                $contextMatch->orWhere('knowledge_versions.title', 'like', $tokenLike)
-                                    ->orWhere('knowledge_versions.body', 'like', $tokenLike);
-                            }
-                        });
-                    }
-                });
-            })
-            ->orderByDesc('knowledge_items.published_at')
-            ->limit(min($limit * 3, 30))
-            ->get([
-                'knowledge_items.uuid',
-                'knowledge_items.type',
-                'knowledge_items.locale',
-                'knowledge_versions.title',
-                'knowledge_versions.body',
-                'knowledge_versions.version_number',
-            ]);
-
-        return $this->rankResults($rows, $query, $requiredTokens)
+        $ranked = collect(array_values($merged))
+            ->sortByDesc(fn (array $item): float => (float) ($item['score'] ?? 0))
             ->take($limit)
-            ->map(function ($row): array {
-                $typeValue = $row->type instanceof KnowledgeItemType
-                    ? $row->type->value
-                    : (string) $row->type;
-                $type = KnowledgeItemType::tryFrom($typeValue);
-
-                return [
-                    'uuid' => $row->uuid,
-                    'type' => $typeValue,
-                    'locale' => $row->locale,
-                    'title' => $row->title,
-                    'excerpt' => $this->cleanExcerpt((string) $row->body),
-                    'version_number' => $row->version_number,
-                    'source_label' => $type?->label() ?? 'Knowledge',
-                ];
-            })
             ->values()
             ->all();
+
+        $missing = [];
+        foreach ($intents as $intent) {
+            if (($byIntent[$intent] ?? []) === []) {
+                $missing[] = $intent;
+            }
+        }
+
+        return [
+            'items' => $ranked,
+            'understanding' => $understanding,
+            'by_intent' => $byIntent,
+            'missing_intents' => $missing,
+        ];
     }
 
     /**
-     * @param  array<int, string>  $topics
      * @return array<int, array<string, mixed>>
      */
-    private function searchMergedTopicQueries(
+    private function searchForIntent(
         Tenant $tenant,
-        array $topics,
+        KnowledgeQueryUnderstanding $understanding,
+        string $intent,
         int $limit,
         ?int $tenantSiteId,
-        Conversation $conversation,
     ): array {
-        $merged = [];
-        $perTopic = 1;
+        $entityTokens = $this->entityTokens($understanding->resolvedEntity);
+        $intentTokens = $this->intentTokens($intent);
+        $searchTokens = array_values(array_unique(array_merge(
+            $entityTokens,
+            $intentTokens,
+            array_slice($understanding->meaningfulTokens, 0, 8),
+        )));
 
-        foreach ($topics as $topic) {
-            $topic = trim($topic);
+        if ($understanding->detectedLocation !== null
+            && in_array($intent, ['location', 'centre', 'address', 'delivery_mode', 'online'], true)) {
+            $searchTokens[] = mb_strtolower($understanding->detectedLocation);
+            $searchTokens = array_values(array_unique($searchTokens));
+        }
 
-            if ($topic === '') {
+        if ($searchTokens === []) {
+            return [];
+        }
+
+        $rows = $this->fetchCandidates($tenant, $searchTokens, $tenantSiteId);
+
+        if ($rows->isEmpty()) {
+            $rows = $this->fetchPublishedRows($tenant, $tenantSiteId);
+        }
+
+        $scored = [];
+
+        foreach ($rows as $row) {
+            $title = (string) ($row->version_title ?? $row->title ?? '');
+            $body = (string) ($row->version_body ?? $row->body ?? '');
+            $score = $this->scoreRow(
+                title: $title,
+                body: $body,
+                understanding: $understanding,
+                intent: $intent,
+                searchTokens: $searchTokens,
+                entityTokens: $entityTokens,
+                intentTokens: $intentTokens,
+            );
+
+            $minScore = (float) config('knowledge.retrieval.min_score', 35);
+            $tokenCount = count(array_filter($searchTokens, fn ($t) => mb_strlen((string) $t) >= 2));
+            if ($tokenCount <= 2 && $entityTokens === []) {
+                // Short / numeric / single-token queries (e.g. "passport", "21500") need a lower bar.
+                $minScore = min($minScore, 5.0);
+            }
+
+            if ($score < $minScore) {
                 continue;
             }
 
-            foreach ($this->searchPublishedQuery($tenant, $topic, $perTopic, $tenantSiteId, $conversation, true) as $item) {
-                $merged[$item['uuid']] = $item;
+            if ($entityTokens !== [] && ! $this->containsAllTokens(mb_strtolower($title.' '.$body), $entityTokens)) {
+                continue;
+            }
+
+            $typeValue = $row->type instanceof KnowledgeItemType
+                ? $row->type->value
+                : (string) $row->type;
+            $type = KnowledgeItemType::tryFrom($typeValue);
+
+            $scored[] = [
+                'uuid' => $row->uuid,
+                'type' => $typeValue,
+                'locale' => $row->locale,
+                'title' => $title,
+                'excerpt' => $this->cleanExcerpt($body),
+                'version_number' => $row->version_number,
+                'source_label' => $type?->label() ?? 'Knowledge',
+                'score' => $score,
+                'matched_intent' => $intent,
+            ];
+        }
+
+        usort($scored, fn (array $a, array $b): int => ($b['score'] <=> $a['score']));
+
+        return array_slice($scored, 0, $limit);
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     * @return \Illuminate\Support\Collection<int, object>
+     */
+    private function fetchCandidates(Tenant $tenant, array $tokens, ?int $tenantSiteId)
+    {
+        $candidateLimit = (int) config('knowledge.retrieval.candidate_limit', 40);
+
+        $query = DB::table('knowledge_items')
+            ->join('knowledge_versions', 'knowledge_items.current_version_id', '=', 'knowledge_versions.id')
+            ->where('knowledge_items.tenant_id', $tenant->id)
+            ->where('knowledge_items.status', KnowledgeItemStatus::Published->value)
+            ->whereNotNull('knowledge_items.current_version_id');
+
+        if ($tenantSiteId !== null) {
+            $query->where(function ($builder) use ($tenantSiteId): void {
+                $builder->whereNull('knowledge_items.tenant_site_id')
+                    ->orWhere('knowledge_items.tenant_site_id', $tenantSiteId);
+            });
+        }
+
+        return $query
+            ->where(function ($builder) use ($tokens): void {
+                $added = false;
+                foreach ($tokens as $token) {
+                    $token = trim($token);
+                    if ($token === '' || mb_strlen($token) < 2) {
+                        continue;
+                    }
+                    $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $token).'%';
+                    $builder->orWhere('knowledge_versions.title', 'like', $like)
+                        ->orWhere('knowledge_versions.body', 'like', $like);
+                    $added = true;
+                }
+                if (! $added) {
+                    $builder->whereRaw('1 = 0');
+                }
+            })
+            ->orderByDesc('knowledge_items.published_at')
+            ->limit($candidateLimit)
+            ->selectRaw(
+                'knowledge_items.uuid as uuid, knowledge_items.type as type, knowledge_items.locale as locale, '
+                .'knowledge_versions.title as version_title, knowledge_versions.body as version_body, '
+                .'knowledge_versions.version_number as version_number'
+            )
+            ->get();
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, object>
+     */
+    private function fetchPublishedRows(Tenant $tenant, ?int $tenantSiteId)
+    {
+        $candidateLimit = (int) config('knowledge.retrieval.candidate_limit', 40);
+
+        $query = DB::table('knowledge_items')
+            ->join('knowledge_versions', 'knowledge_items.current_version_id', '=', 'knowledge_versions.id')
+            ->where('knowledge_items.tenant_id', $tenant->id)
+            ->where('knowledge_items.status', KnowledgeItemStatus::Published->value)
+            ->whereNotNull('knowledge_items.current_version_id');
+
+        if ($tenantSiteId !== null) {
+            $query->where(function ($builder) use ($tenantSiteId): void {
+                $builder->whereNull('knowledge_items.tenant_site_id')
+                    ->orWhere('knowledge_items.tenant_site_id', $tenantSiteId);
+            });
+        }
+
+        return $query
+            ->orderByDesc('knowledge_items.published_at')
+            ->limit($candidateLimit)
+            ->selectRaw(
+                'knowledge_items.uuid as uuid, knowledge_items.type as type, knowledge_items.locale as locale, '
+                .'knowledge_versions.title as version_title, knowledge_versions.body as version_body, '
+                .'knowledge_versions.version_number as version_number'
+            )
+            ->get();
+    }
+
+    /**
+     * @param  list<string>  $searchTokens
+     * @param  list<string>  $entityTokens
+     * @param  list<string>  $intentTokens
+     */
+    private function scoreRow(
+        string $title,
+        string $body,
+        KnowledgeQueryUnderstanding $understanding,
+        string $intent,
+        array $searchTokens,
+        array $entityTokens,
+        array $intentTokens,
+    ): float {
+        $titleLower = mb_strtolower($title);
+        $bodyLower = mb_strtolower($body);
+        $haystack = $titleLower.' '.$bodyLower;
+        $score = 0.0;
+
+        if ($entityTokens !== [] && $this->containsAllTokens($titleLower, $entityTokens)) {
+            $score += (float) config('knowledge.retrieval.entity_title_boost', 100);
+        } elseif ($entityTokens !== [] && $this->containsAllTokens($haystack, $entityTokens)) {
+            $score += (float) config('knowledge.retrieval.entity_body_boost', 60);
+        }
+
+        if ($intentTokens !== [] && $this->containsAnyToken($titleLower, $intentTokens)) {
+            $score += (float) config('knowledge.retrieval.intent_title_boost', 50);
+        } elseif ($intentTokens !== [] && $this->containsAnyToken($bodyLower, $intentTokens)) {
+            $score += (float) config('knowledge.retrieval.intent_title_boost', 50) * 0.5;
+        }
+
+        $phrase = mb_strtolower(trim($understanding->normalisedMessage));
+        if ($phrase !== '' && (str_contains($titleLower, $phrase) || str_contains($bodyLower, $phrase))) {
+            $score += (float) config('knowledge.retrieval.phrase_boost', 40);
+        }
+
+        // Coverage is measured against visitor/entity tokens only — intent synonym
+        // expansions boost ranking but must not zero out a solid body match (e.g. "passport").
+        $coverageTokens = array_values(array_unique(array_filter(
+            array_merge($entityTokens, $understanding->meaningfulTokens),
+            static fn (string $t): bool => mb_strlen($t) >= 2,
+        )));
+        if ($coverageTokens === []) {
+            $coverageTokens = array_values(array_filter(
+                $searchTokens,
+                static fn (string $t): bool => mb_strlen($t) >= 2,
+            ));
+        }
+
+        $matched = 0;
+        foreach ($coverageTokens as $token) {
+            if (str_contains($titleLower, $token)) {
+                $score += (float) config('knowledge.retrieval.token_title_boost', 12);
+                $matched++;
+            } elseif (str_contains($bodyLower, $token)) {
+                $boost = (float) config('knowledge.retrieval.token_body_boost', 5);
+                if (is_numeric($token)) {
+                    $boost = max($boost, 40.0);
+                }
+                $score += $boost;
+                $matched++;
             }
         }
 
-        return array_slice(array_values($merged), 0, $limit);
+        // Still award weak intent/search token hits that are not already in coverage tokens.
+        foreach ($searchTokens as $token) {
+            if (mb_strlen($token) < 2 || in_array($token, $coverageTokens, true)) {
+                continue;
+            }
+            if (str_contains($titleLower, $token)) {
+                $score += (float) config('knowledge.retrieval.token_title_boost', 12) * 0.5;
+            } elseif (str_contains($bodyLower, $token)) {
+                $score += (float) config('knowledge.retrieval.token_body_boost', 5) * 0.5;
+            }
+        }
+
+        $coverageBase = max(1, count($coverageTokens));
+        $coverage = $matched / $coverageBase;
+        if ($coverage >= 0.99) {
+            $score += 25.0;
+        }
+        if ($coverage < (float) config('knowledge.retrieval.min_token_coverage', 0.34)
+            && $entityTokens === []) {
+            return 0.0;
+        }
+
+        return $score;
     }
 
     /**
-     * @return array<int, string>
+     * @return list<string>
      */
-    private function affirmationTopicsFromConversation(Conversation $conversation): array
+    private function entityTokens(?string $entity): array
     {
-        $topicQuery = $this->topicSearchQueryFromAssistantPrompt($conversation);
-
-        if ($topicQuery === null) {
+        if ($entity === null || trim($entity) === '') {
             return [];
         }
 
-        return $this->splitTopicAlternatives($topicQuery);
+        $normalized = $this->aliasResolver->normalizeAlias($entity);
+        $parts = preg_split('/\s+/', $normalized) ?: [];
+        $tokens = array_values(array_filter($parts, fn (string $p): bool => mb_strlen($p) >= 2));
+
+        if ($tokens === [] && $normalized !== '') {
+            $tokens = [$normalized];
+        }
+
+        return $tokens;
     }
 
     /**
-     * @return array<int, string>
+     * @return list<string>
+     */
+    private function intentTokens(string $intent): array
+    {
+        return match ($intent) {
+            'fee' => ['fee', 'fees', 'cost', 'price', 'charge', 'inr'],
+            'eligibility' => ['eligibility', 'eligible', 'qualify', 'criteria'],
+            'duration' => ['duration', 'months', 'years', 'semester', 'semesters'],
+            'admission' => ['admission', 'apply', 'application', 'registration', 'enrol', 'enroll'],
+            'documents' => ['document', 'documents', 'aadhaar', 'marksheet', 'papers'],
+            'location', 'centre', 'address' => ['location', 'address', 'centre', 'center', 'campus', 'branch', 'college'],
+            'delivery_mode', 'online' => ['online', 'offline', 'hybrid', 'delivery', 'mode', 'distance'],
+            'exam' => ['exam', 'examination', 'assessment'],
+            'certification' => ['certificate', 'certification', 'diploma'],
+            'intake' => ['intake', 'batch', 'commencement'],
+            default => [],
+        };
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private function containsAllTokens(string $haystack, array $tokens): bool
+    {
+        foreach ($tokens as $token) {
+            if (! str_contains($haystack, $token)) {
+                return false;
+            }
+        }
+
+        return $tokens !== [];
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private function containsAnyToken(string $haystack, array $tokens): bool
+    {
+        foreach ($tokens as $token) {
+            if (str_contains($haystack, $token)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function cleanExcerpt(string $body): string
+    {
+        $body = preg_replace('/\n\nCategory: .+$/su', '', trim($body)) ?? trim($body);
+        $body = preg_replace('/\n\nTags: .+$/su', '', $body) ?? $body;
+
+        return mb_substr(trim($body), 0, (int) config('ai.knowledge_excerpt_chars', 480));
+    }
+
+    private function isAffirmationOnly(string $query): bool
+    {
+        return (bool) preg_match(
+            '/^\s*(yes|yeah|yep|yup|ok|okay|sure|please|go\s+ahead|tell\s+me|continue)(?:\s*[,:]?\s*(.+))?\s*$/i',
+            trim($query),
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function affirmationTopicsFromConversation(Conversation $conversation, string $query): array
+    {
+        $suffix = null;
+        if (preg_match(
+            '/^\s*(?:yes|yeah|yep|yup|ok|okay|sure|please|go\s+ahead|tell\s+me|continue)\s*[,:]?\s*(.+)\s*$/i',
+            trim($query),
+            $matches,
+        )) {
+            $suffix = trim((string) ($matches[1] ?? ''));
+        }
+
+        $topicQuery = $this->topicSearchQueryFromAssistantPrompt($conversation);
+        $topics = $topicQuery !== null ? $this->splitTopicAlternatives($topicQuery) : [];
+
+        if ($suffix !== null && $suffix !== '') {
+            array_unshift($topics, $suffix);
+        }
+
+        return array_values(array_unique(array_filter(array_map('trim', $topics))));
+    }
+
+    /**
+     * @return list<string>
      */
     private function splitTopicAlternatives(string $topic): array
     {
@@ -297,151 +552,6 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         }
 
         return $topic;
-    }
-
-    /**
-     * @param  array<int, string>  $tokens
-     * @return array<int, string>
-     */
-    private function expandTokensWithSynonyms(array $tokens): array
-    {
-        $expanded = $tokens;
-
-        if (in_array('registration', $tokens, true) && ! in_array('admission', $expanded, true)) {
-            $expanded[] = 'admission';
-        }
-
-        if (in_array('admission', $tokens, true) && ! in_array('registration', $expanded, true)) {
-            $expanded[] = 'registration';
-        }
-
-        return array_values(array_unique($expanded));
-    }
-
-    /**
-     * @param  \Illuminate\Support\Collection<int, object>  $rows
-     * @param  array<int, string>  $tokens
-     * @return \Illuminate\Support\Collection<int, object>
-     */
-    private function rankResults($rows, string $query, array $tokens)
-    {
-        $queryLower = mb_strtolower($query);
-
-        return $rows->sortByDesc(function ($row) use ($queryLower, $tokens): int {
-            $title = mb_strtolower((string) $row->title);
-            $body = mb_strtolower((string) $row->body);
-            $score = 0;
-
-            if (str_contains($title, $queryLower) || str_contains($body, $queryLower)) {
-                $score += 100;
-            }
-
-            foreach ($tokens as $token) {
-                if (str_contains($title, $token)) {
-                    $score += 12;
-                }
-
-                if (str_contains($body, $token)) {
-                    $score += 4;
-                }
-
-                if ($token === 'course' && str_contains($title, 'coure')) {
-                    $score += 8;
-                }
-            }
-
-            if (str_contains($queryLower, 'syllabus') && str_contains($title, 'syllabus')) {
-                $score += 45;
-            }
-
-            if (str_contains($queryLower, 'detail') && str_contains($title, 'detail')) {
-                $score += 30;
-            }
-
-            if (str_contains($queryLower, 'detail') && str_contains($title, 'completion')) {
-                $score -= 25;
-            }
-
-            if (str_contains($queryLower, 'document') && str_contains($title, 'document')) {
-                $score += 30;
-            }
-
-            if ((str_contains($queryLower, 'required') || str_contains($queryLower, 'registration'))
-                && (str_contains($title, 'required') || str_contains($title, 'admission'))) {
-                $score += 35;
-            }
-
-            if ((str_contains($queryLower, 'required') || str_contains($queryLower, 'registration'))
-                && (str_contains($title, 'completion') || str_contains($body, 'upon course completion'))) {
-                $score -= 45;
-            }
-
-            if (str_contains($queryLower, 'payment') && (str_contains($title, 'payment') || str_contains($body, 'payment'))) {
-                $score += 40;
-            }
-
-            if (str_contains($queryLower, 'valid') && str_contains($title, 'valid')) {
-                $score += 30;
-            }
-
-            if ((str_contains($queryLower, 'where') || str_contains($queryLower, 'location'))
-                && (str_contains($title, 'location') || str_contains($title, 'where'))) {
-                $score += 30;
-            }
-
-            if (str_contains($body, 'http://') || str_contains($body, 'https://')) {
-                if (str_contains($queryLower, 'detail')
-                    || str_contains($queryLower, 'pdf')
-                    || str_contains($queryLower, 'syllabus')
-                    || preg_match('/\b(broucher|brochure|brochur|borchure)\b/u', $queryLower)) {
-                    $score += 20;
-                }
-            }
-
-            if (preg_match('/\b(broucher|brochure|brochur|borchure)\b/u', $queryLower)) {
-                if (str_contains($title, 'brochure') || str_contains($body, '.pdf')) {
-                    $score += 40;
-                }
-
-                if (str_contains($title, 'completion') && ! str_contains($queryLower, 'document')) {
-                    $score -= 25;
-                }
-            }
-
-            if (preg_match('/\b(fee|fees|cost|price)\b/u', $queryLower) && str_contains($title, 'fee')) {
-                $score += 50;
-            }
-
-            return $score;
-        })->values();
-    }
-
-    private function cleanExcerpt(string $body): string
-    {
-        $body = preg_replace('/\n\nCategory: .+$/su', '', trim($body)) ?? trim($body);
-        $body = preg_replace('/\n\nTags: .+$/su', '', $body) ?? $body;
-
-        return mb_substr(trim($body), 0, (int) config('ai.knowledge_excerpt_chars', 480));
-    }
-
-    /**
-     * @param  array<int, string>  $messageTokens
-     */
-    private function isShortFollowUp(string $query, array $messageTokens): bool
-    {
-        if (mb_strlen($query) <= 40) {
-            return true;
-        }
-
-        return count($messageTokens) <= 2;
-    }
-
-    private function isAffirmationOnly(string $query): bool
-    {
-        return (bool) preg_match(
-            '/^\s*(yes|yeah|yep|yup|ok|okay|sure|please|go\s+ahead|tell\s+me|continue)\s*[.!]?\s*$/i',
-            trim($query),
-        );
     }
 
     private function topicSearchQueryFromAssistantPrompt(Conversation $conversation): ?string
@@ -515,126 +625,49 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
     }
 
     /**
-     * @return array<int, string>
+     * @param  list<string>  $topics
+     * @return array{
+     *     items: array<int, array<string, mixed>>,
+     *     understanding: KnowledgeQueryUnderstanding,
+     *     by_intent: array<string, array<int, array<string, mixed>>>,
+     *     missing_intents: list<string>
+     * }
      */
-    private function topicTokensFromAssistantPrompt(Conversation $conversation): array
-    {
-        $topicQuery = $this->topicSearchQueryFromAssistantPrompt($conversation);
+    private function searchMergedTopicQueries(
+        Tenant $tenant,
+        array $topics,
+        int $limit,
+        ?int $tenantSiteId,
+        Conversation $conversation,
+    ): array {
+        $merged = [];
+        $byIntent = ['overview' => []];
 
-        if ($topicQuery !== null) {
-            return $this->searchTokens($topicQuery);
-        }
-
-        $lastAssistant = $conversation->messages()
-            ->where('role', MessageRole::Assistant->value)
-            ->latest('id')
-            ->value('body');
-
-        if (! is_string($lastAssistant) || trim($lastAssistant) === '') {
-            return [];
-        }
-
-        return $this->searchTokens($lastAssistant);
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    private function contextTokensFromConversation(Conversation $conversation, int $limit = 6): array
-    {
-        $recentText = $conversation->messages()
-            ->whereIn('role', [MessageRole::Visitor->value, MessageRole::Assistant->value])
-            ->orderByDesc('id')
-            ->limit(6)
-            ->pluck('body')
-            ->filter(fn ($body) => is_string($body) && trim($body) !== '')
-            ->implode(' ');
-
-        if ($recentText === '') {
-            return [];
-        }
-
-        return array_slice($this->searchTokens($recentText), 0, $limit);
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    private function searchTokens(string $query): array
-    {
-        $normalized = mb_strtolower($query);
-        $parts = preg_split('/[\s,;|\/]+/', $normalized) ?: [];
-        $tokens = [];
-
-        foreach ($parts as $part) {
-            $part = trim($part, "?.!\"'");
-
-            if ($part === '' || mb_strlen($part) < 2) {
+        foreach ($topics as $topic) {
+            $topic = trim($topic);
+            if ($topic === '') {
                 continue;
             }
-
-            if (in_array($part, self::STOP_WORDS, true)) {
-                continue;
-            }
-
-            if (is_numeric($part)) {
-                $tokens[$part] = $part;
-
-                continue;
-            }
-
-            $tokens[$part] = $this->normalizeSearchToken($part);
-        }
-
-        return array_values($tokens);
-    }
-
-    private function normalizeSearchToken(string $token): string
-    {
-        return match ($token) {
-            'broucher', 'brochur', 'brochure', 'borchure', 'brochuer' => 'brochure',
-            'coure' => 'course',
-            'doceuments', 'documets', 'docments' => 'documents',
-            'eligibilty', 'eligiblity' => 'eligibility',
-            'duraton', 'duartion' => 'duration',
-            default => $token,
-        };
-    }
-
-    /**
-     * @param  array<int, string>  $tokens
-     * @return array<int, string>
-     */
-    private function refineSearchTokens(string $query, array $tokens): array
-    {
-        $queryLower = mb_strtolower($query);
-
-        if (preg_match('/\b(syllabus|brochure|prospectus|pdf)\b/u', $queryLower)) {
-            $core = array_values(array_filter(
-                $tokens,
-                fn (string $token): bool => ! in_array($token, ['fee', 'fees', 'cost', 'price', 'eligibility'], true),
-            ));
-
-            if ($core !== []) {
-                return $core;
+            $bundle = $this->searchWithUnderstanding($tenant, $topic, max(2, $limit), $tenantSiteId, null);
+            foreach ($bundle['items'] as $item) {
+                $merged[$item['uuid']] = $item;
+                $byIntent['overview'][] = $item;
             }
         }
 
-        return $tokens;
+        $items = collect(array_values($merged))
+            ->sortByDesc(fn (array $item): float => (float) ($item['score'] ?? 0))
+            ->take($limit)
+            ->values()
+            ->all();
+
+        $understanding = $this->queryUnderstanding->understand(implode(' ', $topics), $this->knowledgeContext->get($conversation));
+
+        return [
+            'items' => $items,
+            'understanding' => $understanding,
+            'by_intent' => $byIntent,
+            'missing_intents' => $items === [] ? ['overview'] : [],
+        ];
     }
-
-    /**
-     * @param  array<int, string>  $tokens
-     * @return array<int, string>
-     */
-    private function stripTopicFillerTokens(array $tokens): array
-    {
-        $semantic = array_values(array_filter(
-            $tokens,
-            fn (string $token): bool => ! in_array($token, self::TOPIC_FILLER_WORDS, true),
-        ));
-
-        return $semantic !== [] ? $semantic : $tokens;
-    }
-
 }
