@@ -1,0 +1,8 @@
+﻿ZIP=ai-counsellor-p4-intelligence-leads-knowledge-production-20260724.zip
+ZIP_PATH=D:\xampp\htdocs\releases\ai-counsellor-p4-intelligence-leads-knowledge-20260724\ai-counsellor-p4-intelligence-leads-knowledge-production-20260724.zip
+ZIP_SIZE_BYTES=120324
+ZIP_SHA256=183a59bc68bbbf8985048ab810a54a1108e3220624729e319d62f7fe5f39c2be
+UNCOMPRESSED_BYTES=491434
+FILE_COUNT=51
+BASELINE=314624b811afa18148e15dea43508658036c56df
+TARGET=d4af839e3e812acea94655027c8e50c6114d69a5

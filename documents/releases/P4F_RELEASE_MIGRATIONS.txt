@@ -1,0 +1,74 @@
+P4F_RELEASE_MIGRATIONS
+Baseline production commit: 314624b811afa18148e15dea43508658036c56df
+Target commit: d4af839e3e812acea94655027c8e50c6114d69a5
+MariaDB verification: local 10.4.32 @ 127.0.0.1:3310 (disposable DBs only)
+
+GENERAL GUARANTEES
+- No existing conversation rows are deleted by these migrations.
+- No existing leads are deleted.
+- No existing FAQ / knowledge_items are deleted.
+- No existing tenant_settings or tenant_sites rows are deleted.
+- knowledge_aliases is created empty — aliases are NOT auto-populated.
+- IRME values are NOT seeded.
+- Deployment order is the numeric filename order below (1→4).
+
+================================================================================
+1. 2026_07_24_150001_create_knowledge_aliases_table.php
+================================================================================
+Purpose: Create tenant-scoped knowledge_aliases for P4B alias resolution.
+Affected tables: knowledge_aliases (CREATE)
+Nullable: tenant_site_id, knowledge_item_id, locale nullable; others required.
+Foreign keys:
+  - tenant_id → tenants.id (RESTRICT on delete)
+  - knowledge_item_id → knowledge_items.id (NULL on delete)
+Indexes:
+  - unique(uuid)
+  - ka_tenant_status_norm_idx (tenant_id, status, alias_normalized)
+  - ka_tenant_site_idx (tenant_id, tenant_site_id)
+  - ka_tenant_site_alias_idx (tenant_id, tenant_site_id, alias_normalized)
+Rollback: DROP TABLE knowledge_aliases (alias data lost; other tables intact).
+MySQL/MariaDB result: PASS on disposable upgrade + clean-install paths.
+Data-loss assessment: None for existing production data; only drops aliases if rolled back after use.
+Deployment order: 1
+
+================================================================================
+2. 2026_07_24_150002_add_metadata_to_conversations_table.php
+================================================================================
+Purpose: Add nullable JSON/longtext metadata for P4B conversation knowledge context.
+Affected tables: conversations (ADD COLUMN metadata)
+Nullable: yes (nullable JSON/longtext)
+Foreign keys: none
+Indexes: none on metadata
+Rollback: DROP COLUMN metadata (context JSON lost; conversation rows remain).
+MySQL/MariaDB result: PASS; existing conversations remain readable with NULL metadata.
+Data-loss assessment: Additive; no row deletion.
+Deployment order: 2
+
+================================================================================
+3. 2026_07_24_160001_add_counsellor_settings_metadata.php
+================================================================================
+Purpose: Add nullable metadata JSON for tenant AI counsellor settings (P4D) and site overrides.
+Affected tables:
+  - tenant_settings.metadata (ADD, nullable)
+  - tenant_sites.metadata (ADD, nullable)
+Foreign keys: none
+Indexes: none
+Rollback: DROP both metadata columns (settings overrides lost; rows remain).
+MySQL/MariaDB result: PASS; existing settings/sites intact.
+Data-loss assessment: Additive; no row deletion; no IRME defaults written.
+Deployment order: 3
+
+================================================================================
+4. 2026_07_24_170001_fix_widget_sessions_expires_at_auto_update.php
+================================================================================
+Purpose: Remove MariaDB/MySQL ON UPDATE CURRENT_TIMESTAMP from widget_sessions.expires_at
+  so WidgetSessionService::touch() cannot collapse session TTL (P4E release blocker).
+Affected tables: widget_sessions.expires_at (MODIFY)
+Nullable: NOT NULL (unchanged)
+Foreign keys: unchanged
+Indexes: unchanged
+Rollback: Restores ON UPDATE CURRENT_TIMESTAMP (undesirable; for symmetry only).
+MySQL/MariaDB result: PASS — Extra no longer contains "on update" after migrate:fresh/up.
+SQLite: no-op (driver guard).
+Data-loss assessment: No row deletion; corrects schema behaviour only.
+Deployment order: 4
