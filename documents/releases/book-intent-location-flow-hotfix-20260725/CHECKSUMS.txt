@@ -1,0 +1,2 @@
+﻿# CHECKSUMS — book-intent-location-flow-hotfix-20260725
+ai-counsellor-book-intent-location-flow-hotfix-20260725.zip  SHA-256=7ED3BFD354A35352C33FB43FB3DE582D898BCB2448234E18244F57C42927315C  SIZE=84174
