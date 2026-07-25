@@ -234,7 +234,7 @@ class BulkImportOrchestrator
     private function resolveInitialSite(\App\Models\Tenant $tenant, BulkImportOptions $options, array $siteRows): \App\Models\TenantSite
     {
         if ($options->siteCode !== null) {
-            $existing = $this->tenantSiteResolver->findSiteByCode($tenant, $options->siteCode);
+            $existing = $this->tenantSiteResolver->tryResolveSite($tenant, $options->siteCode, $siteRows);
 
             if ($existing !== null) {
                 return $existing;
@@ -269,38 +269,67 @@ class BulkImportOrchestrator
         ImportContext $context,
     ): array {
         $siteCode = (string) $options->siteCode;
-        $existing = $this->tenantSiteResolver->tryResolveSite($tenant, $siteCode, $siteRows);
+        $domain = null;
+        foreach ($siteRows as $row) {
+            $code = $this->rowNormalizer->normalizeScalar($row['site_code'] ?? null);
+            if ($code !== null && strcasecmp($code, $siteCode) === 0) {
+                $domain = $this->rowNormalizer->normalizeScalar($row['domain'] ?? null)
+                    ?? $this->rowNormalizer->normalizeScalar($row['base_url'] ?? null);
+                break;
+            }
+        }
 
-        if ($existing !== null) {
+        $candidate = $this->tenantSiteResolver->resolveExistingSiteCandidate($tenant, $siteCode, $domain);
+
+        if ($candidate['conflict']) {
+            throw new RuntimeException(
+                'Ambiguous site match for "'.$siteCode.'" within tenant. Refusing to import.',
+            );
+        }
+
+        if ($candidate['site'] !== null) {
+            if ($candidate['site_code_backfill_proposed']) {
+                $this->tenantSiteResolver->backfillSiteCodeIfBlank(
+                    $candidate['site'],
+                    $siteCode,
+                    $options->dryRun,
+                );
+            }
+
+            $context->sitesByCode[$siteCode] = $candidate['site'];
+
             return [
-                'site' => $existing,
-                'resolution' => [
-                    'matched_existing_site' => true,
-                    'matched_by' => $siteCode,
-                    'site_name' => $existing->name,
-                    'site_code' => is_array($existing->metadata) ? ($existing->metadata['site_code'] ?? $siteCode) : $siteCode,
-                    'site_domain' => $existing->primary_domain,
-                    'site_uuid' => $existing->uuid,
-                    'site_status' => $existing->status,
-                ],
+                'site' => $candidate['site'],
+                'resolution' => $this->tenantSiteResolver->siteResolutionPayload(
+                    $candidate['site'],
+                    $siteCode,
+                    true,
+                    $candidate['matched_by'],
+                    $candidate['normalized_domain'],
+                    $candidate['site_code_backfill_proposed'],
+                ),
             ];
         }
 
         if (isset($context->sitesByCode[$siteCode])) {
             $site = $context->sitesByCode[$siteCode];
+            $matchedExisting = (bool) $site->exists;
 
             return [
                 'site' => $site,
-                'resolution' => [
-                    'matched_existing_site' => (bool) $site->exists,
-                    'matched_by' => $siteCode,
-                    'site_name' => $site->name,
-                    'site_code' => $siteCode,
-                    'site_domain' => $site->primary_domain,
-                    'site_uuid' => $site->uuid,
-                    'site_status' => $site->status,
-                    'created_from_bundle' => ! $site->exists || $options->dryRun,
-                ],
+                'resolution' => array_merge(
+                    $this->tenantSiteResolver->siteResolutionPayload(
+                        $site,
+                        $siteCode,
+                        $matchedExisting,
+                        $matchedExisting ? 'site_code' : null,
+                        $this->rowNormalizer->normalizeDomain($site->primary_domain),
+                        false,
+                    ),
+                    [
+                        'created_from_bundle' => ! $matchedExisting,
+                    ],
+                ),
             ];
         }
 
@@ -311,9 +340,13 @@ class BulkImportOrchestrator
 
     private function reportMalformedAliases(ImportContext $context): void
     {
+        // Prefer the matched existing site so site-scoped aliases are included; when the site is
+        // still virtual, scan the whole tenant so live malformed aliases are not missed.
+        $siteForScan = ($context->site !== null && $context->site->exists) ? $context->site : null;
+
         $findings = $this->malformedAliasDetector->detect(
             $context->tenant,
-            $context->site?->exists ? $context->site : null,
+            $siteForScan,
             [
                 'CMS ED', 'CMSED', 'CMS-ED', 'CMS course', 'Primary Health Care',
                 'Primary Health Care CMS ED', 'Community Medical Service and Essential Drugs',
@@ -324,7 +357,7 @@ class BulkImportOrchestrator
         foreach ($findings as $finding) {
             $context->report->recordLegacyWarning('knowledge_aliases', 'legacy_malformed_combined_alias', [
                 'tenant' => $finding['tenant_name'],
-                'site' => $finding['site_name'],
+                'site' => $finding['site_name'] ?? $context->site?->name,
                 'record_id' => $finding['record_id'],
                 'uuid' => $finding['uuid'],
                 'alias_preview' => $finding['alias_preview'],

@@ -79,6 +79,52 @@ class RowNormalizer
         return $upper;
     }
 
+    /**
+     * Normalize a host/domain for matching (irme.in, https://www.irme.in/, etc.).
+     */
+    public function normalizeDomain(?string $domain): ?string
+    {
+        $domain = $this->normalizeScalar($domain);
+        if ($domain === null) {
+            return null;
+        }
+
+        $domain = mb_strtolower($domain);
+        $domain = preg_replace('#^https?://#i', '', $domain) ?? $domain;
+        $domain = preg_replace('#^//#', '', $domain) ?? $domain;
+        $domain = explode('/', $domain)[0] ?? $domain;
+        $domain = explode('?', $domain)[0] ?? $domain;
+        $domain = explode('#', $domain)[0] ?? $domain;
+        $domain = rtrim($domain, '.');
+
+        if (str_starts_with($domain, 'www.')) {
+            $domain = substr($domain, 4);
+        }
+
+        $domain = trim($domain);
+
+        return $domain === '' ? null : $domain;
+    }
+
+    public function normalizeInstitutionName(?string $name): ?string
+    {
+        $name = $this->normalizeScalar($name);
+        if ($name === null) {
+            return null;
+        }
+
+        $name = mb_strtolower($name);
+        $name = preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $name) ?? $name;
+        $name = preg_replace('/\s+/u', ' ', $name) ?? $name;
+
+        return trim($name) === '' ? null : trim($name);
+    }
+
+    public function normalizePlace(?string $value): ?string
+    {
+        return $this->normalizeInstitutionName($value);
+    }
+
     public function parseAmountMinor(?string $minorUnits, ?string $rupees): ?int
     {
         if ($minorUnits !== null && $minorUnits !== '') {

@@ -104,7 +104,9 @@ class TenantBulkImportCommand extends Command
             $this->line('Site: '.($resolution['site']['site_name'] ?? $result['site']->name)
                 .' code='.($resolution['site']['site_code'] ?? $site)
                 .' domain='.($resolution['site']['site_domain'] ?? $result['site']->primary_domain ?? 'n/a')
-                .' matched_existing='.(($resolution['site']['matched_existing_site'] ?? false) ? 'yes' : 'no'));
+                .' matched_existing='.(($resolution['site']['matched_existing_site'] ?? false) ? 'yes' : 'no')
+                .' created_from_bundle='.((($resolution['site']['created_from_bundle'] ?? false) === true) ? 'true' : 'false')
+                .' matched_by='.($resolution['site']['matched_by'] ?? 'n/a'));
         }
 
         $this->line('JSON report: '.$result['report']['json']);

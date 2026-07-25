@@ -6,6 +6,7 @@ use App\Enums\Tenancy\TenantStatus;
 use App\Models\Tenant;
 use App\Models\TenantSettings;
 use App\Models\TenantSite;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -113,26 +114,28 @@ class TenantSiteResolver
             throw new RuntimeException('--site is required and must resolve to an existing tenant site.');
         }
 
-        $matches = $this->findSiteMatches($tenant, $siteOption);
+        $resolved = $this->resolveExistingSiteCandidate($tenant, $siteOption, $this->domainFromSiteRows($siteOption, $siteRows));
 
-        if ($matches->count() > 1) {
+        if ($resolved['conflict']) {
             throw new RuntimeException('Ambiguous site match for "'.$siteOption.'" within tenant. Refusing to import.');
         }
 
-        if ($matches->count() === 1) {
-            $site = $matches->first();
-            $this->assertSiteBelongsToTenant($tenant, $site);
+        if ($resolved['site'] !== null) {
+            $this->assertSiteBelongsToTenant($tenant, $resolved['site']);
 
             return [
-                'site' => $site,
-                'resolution' => $this->siteResolutionPayload($site, $siteOption, true),
+                'site' => $resolved['site'],
+                'resolution' => $this->siteResolutionPayload(
+                    $resolved['site'],
+                    $siteOption,
+                    true,
+                    $resolved['matched_by'],
+                    $resolved['normalized_domain'],
+                    $resolved['site_code_backfill_proposed'],
+                ),
             ];
         }
 
-        // Allow site creation via sites.csv importer when site not yet present —
-        // but production dry-run/commit with --site must fail if site cannot be resolved
-        // unless sites.csv will create it in the same run. For strict production readiness,
-        // missing site is an error when not found after sites import.
         throw new RuntimeException(
             'Site "'.$siteOption.'" was not found for the resolved tenant. Refusing to import.',
         );
@@ -149,19 +152,104 @@ class TenantSiteResolver
             return null;
         }
 
-        $matches = $this->findSiteMatches($tenant, $siteOption);
-        if ($matches->count() === 1) {
-            $site = $matches->first();
-            $this->assertSiteBelongsToTenant($tenant, $site);
+        $resolved = $this->resolveExistingSiteCandidate(
+            $tenant,
+            $siteOption,
+            $this->domainFromSiteRows($siteOption, $siteRows),
+        );
 
-            return $site;
-        }
-
-        if ($matches->count() > 1) {
+        if ($resolved['conflict']) {
             throw new RuntimeException('Ambiguous site match for "'.$siteOption.'" within tenant. Refusing to import.');
         }
 
-        return null;
+        if ($resolved['site'] !== null) {
+            $this->assertSiteBelongsToTenant($tenant, $resolved['site']);
+        }
+
+        return $resolved['site'];
+    }
+
+    /**
+     * Resolve an existing same-tenant site by site_code, then unique normalized domain.
+     *
+     * @return array{
+     *     site: ?TenantSite,
+     *     matched_by: ?string,
+     *     conflict: bool,
+     *     site_code_backfill_proposed: bool,
+     *     normalized_domain: ?string
+     * }
+     */
+    public function resolveExistingSiteCandidate(Tenant $tenant, string $siteCode, ?string $domain = null): array
+    {
+        $siteCode = trim($siteCode);
+        $normalizedDomain = $this->normalizer->normalizeDomain($domain);
+
+        $byCode = $this->findSiteMatchesByCode($tenant, $siteCode);
+        if ($byCode->count() === 1) {
+            $site = $byCode->first();
+
+            return [
+                'site' => $site,
+                'matched_by' => 'site_code',
+                'conflict' => false,
+                'site_code_backfill_proposed' => false,
+                'normalized_domain' => $this->normalizer->normalizeDomain($site->primary_domain) ?? $normalizedDomain,
+            ];
+        }
+
+        if ($byCode->count() > 1) {
+            return [
+                'site' => null,
+                'matched_by' => null,
+                'conflict' => true,
+                'site_code_backfill_proposed' => false,
+                'normalized_domain' => $normalizedDomain,
+            ];
+        }
+
+        if ($normalizedDomain === null) {
+            return [
+                'site' => null,
+                'matched_by' => null,
+                'conflict' => false,
+                'site_code_backfill_proposed' => false,
+                'normalized_domain' => null,
+            ];
+        }
+
+        $byDomain = $this->findSitesByNormalizedDomain($tenant, $normalizedDomain);
+        if ($byDomain->count() > 1) {
+            return [
+                'site' => null,
+                'matched_by' => null,
+                'conflict' => true,
+                'site_code_backfill_proposed' => false,
+                'normalized_domain' => $normalizedDomain,
+            ];
+        }
+
+        if ($byDomain->count() === 1) {
+            $site = $byDomain->first();
+            $metaCode = is_array($site->metadata) ? ($site->metadata['site_code'] ?? null) : null;
+            $blankCode = $metaCode === null || trim((string) $metaCode) === '';
+
+            return [
+                'site' => $site,
+                'matched_by' => 'normalized_domain',
+                'conflict' => false,
+                'site_code_backfill_proposed' => $blankCode && $siteCode !== '',
+                'normalized_domain' => $normalizedDomain,
+            ];
+        }
+
+        return [
+            'site' => null,
+            'matched_by' => null,
+            'conflict' => false,
+            'site_code_backfill_proposed' => false,
+            'normalized_domain' => $normalizedDomain,
+        ];
     }
 
     /**
@@ -251,15 +339,39 @@ class TenantSiteResolver
 
     public function findSiteByCode(Tenant $tenant, ?string $siteCode): ?TenantSite
     {
-        $matches = $this->findSiteMatches($tenant, (string) $siteCode);
+        $matches = $this->findSiteMatchesByCode($tenant, (string) $siteCode);
 
         return $matches->count() === 1 ? $matches->first() : null;
     }
 
     /**
-     * @return \Illuminate\Support\Collection<int, Tenant>
+     * Safely backfill metadata.site_code when blank. Preserves existing ID.
      */
-    private function findTenantMatches(string $identifier): \Illuminate\Support\Collection
+    public function backfillSiteCodeIfBlank(TenantSite $site, string $siteCode, bool $dryRun): bool
+    {
+        $meta = is_array($site->metadata) ? $site->metadata : [];
+        $existingCode = $meta['site_code'] ?? null;
+
+        if ($existingCode !== null && trim((string) $existingCode) !== '') {
+            return false;
+        }
+
+        $meta['site_code'] = $siteCode;
+
+        if (! $dryRun && $site->exists) {
+            $site->metadata = $meta;
+            $site->save();
+        } else {
+            $site->metadata = $meta;
+        }
+
+        return true;
+    }
+
+    /**
+     * @return Collection<int, Tenant>
+     */
+    private function findTenantMatches(string $identifier): Collection
     {
         $identifier = trim($identifier);
         if ($identifier === '') {
@@ -292,16 +404,17 @@ class TenantSiteResolver
     }
 
     /**
-     * @return \Illuminate\Support\Collection<int, TenantSite>
+     * Exact site_code / name / uuid matches within tenant only.
+     *
+     * @return Collection<int, TenantSite>
      */
-    private function findSiteMatches(Tenant $tenant, string $siteCode): \Illuminate\Support\Collection
+    private function findSiteMatchesByCode(Tenant $tenant, string $siteCode): Collection
     {
         $siteCode = trim($siteCode);
         if ($siteCode === '') {
             return collect();
         }
 
-        // Reject cross-tenant ownership: only search within tenant.
         $query = TenantSite::query()->where('tenant_id', $tenant->id);
 
         $byMeta = (clone $query)->where('metadata->site_code', $siteCode)->get();
@@ -311,6 +424,39 @@ class TenantSiteResolver
             : collect();
 
         return $byMeta->merge($byName)->merge($byUuid)->unique('id')->values();
+    }
+
+    /**
+     * @return Collection<int, TenantSite>
+     */
+    public function findSitesByNormalizedDomain(Tenant $tenant, string $normalizedDomain): Collection
+    {
+        $sites = TenantSite::query()
+            ->where('tenant_id', $tenant->id)
+            ->whereNotNull('primary_domain')
+            ->get();
+
+        return $sites->filter(function (TenantSite $site) use ($normalizedDomain): bool {
+            $existing = $this->normalizer->normalizeDomain($site->primary_domain);
+
+            return $existing !== null && $existing === $normalizedDomain;
+        })->values();
+    }
+
+    /**
+     * @param  list<array<string, string|null>>  $siteRows
+     */
+    private function domainFromSiteRows(string $siteOption, array $siteRows): ?string
+    {
+        foreach ($siteRows as $row) {
+            $code = $this->normalizer->normalizeScalar($row['site_code'] ?? null);
+            if ($code !== null && strcasecmp($code, $siteOption) === 0) {
+                return $this->normalizer->normalizeScalar($row['domain'] ?? null)
+                    ?? $this->normalizer->normalizeScalar($row['base_url'] ?? null);
+            }
+        }
+
+        return null;
     }
 
     private function assertSiteBelongsToTenant(Tenant $tenant, TenantSite $site): void
@@ -327,6 +473,7 @@ class TenantSiteResolver
     {
         return [
             'matched_existing_tenant' => $matchedExisting,
+            'matched_existing' => $matchedExisting ? 'yes' : 'no',
             'matched_by' => $matchedBy,
             'tenant_display_name' => $tenant->name,
             'tenant_code' => $tenant->external_code,
@@ -339,18 +486,31 @@ class TenantSiteResolver
     /**
      * @return array<string, mixed>
      */
-    private function siteResolutionPayload(TenantSite $site, string $matchedBy, bool $matchedExisting): array
-    {
+    public function siteResolutionPayload(
+        TenantSite $site,
+        string $requestedSiteCode,
+        bool $matchedExisting,
+        ?string $matchedByMethod = null,
+        ?string $normalizedDomain = null,
+        bool $siteCodeBackfillProposed = false,
+    ): array {
         $meta = is_array($site->metadata) ? $site->metadata : [];
+        $normalizedExisting = $this->normalizer->normalizeDomain($site->primary_domain) ?? $normalizedDomain;
 
         return [
             'matched_existing_site' => $matchedExisting,
-            'matched_by' => $matchedBy,
+            'matched_existing' => $matchedExisting ? 'yes' : 'no',
+            'created_from_bundle' => ! $matchedExisting,
+            'matched_by' => $matchedByMethod ?? $requestedSiteCode,
             'site_name' => $site->name,
-            'site_code' => $meta['site_code'] ?? null,
+            'site_display_name' => $site->name,
+            'site_code' => $meta['site_code'] ?? ($siteCodeBackfillProposed ? $requestedSiteCode : null),
             'site_domain' => $site->primary_domain,
+            'normalized_existing_domain' => $normalizedExisting,
             'site_uuid' => $site->uuid,
             'site_status' => $site->status,
+            'site_code_backfill_proposed' => $siteCodeBackfillProposed,
+            'requested_site_code' => $requestedSiteCode,
         ];
     }
 

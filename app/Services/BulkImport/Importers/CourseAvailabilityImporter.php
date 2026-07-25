@@ -27,11 +27,25 @@ class CourseAvailabilityImporter extends AbstractEntityImporter
             $institutionCode = $context->normalizer->normalizeScalar($row['institution_code'] ?? null);
             $availabilityCode = $context->normalizer->normalizeScalar($row['availability_code'] ?? null);
 
-            if ($courseCode === null || $institutionCode === null) {
+            if ($courseCode === null) {
                 $context->report->recordSkip(
                     $this->fileName(),
                     $rowNumber,
-                    'Missing course_code or institution_code.',
+                    'Missing course_code.',
+                    $availabilityCode,
+                );
+
+                continue;
+            }
+
+            if ($institutionCode === null) {
+                // Outcome A: schema requires a real institution for course_institutions.
+                // Planned city/service-area rows without institution_code stay skipped —
+                // do not invent institutions or create active course availability.
+                $context->report->recordSkip(
+                    $this->fileName(),
+                    $rowNumber,
+                    'Planned city-service availability not imported: institution_code is blank (locations remain planned/service-area records, not active offices).',
                     $availabilityCode,
                 );
 

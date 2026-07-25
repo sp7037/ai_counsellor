@@ -34,7 +34,27 @@ class SiteImporter extends AbstractEntityImporter
                 continue;
             }
 
-            $existing = $context->siteResolver->findSiteByCode($context->tenant, $siteCode);
+            $domain = $context->normalizer->normalizeScalar($row['domain'] ?? null)
+                ?? $context->normalizer->normalizeScalar($row['base_url'] ?? null);
+
+            $resolved = $context->siteResolver->resolveExistingSiteCandidate(
+                $context->tenant,
+                $siteCode,
+                $domain,
+            );
+
+            if ($resolved['conflict']) {
+                $context->report->recordConflict(
+                    $this->fileName(),
+                    $rowNumber,
+                    'Ambiguous same-tenant site match for '.$siteCode.'; no write.',
+                    $siteCode,
+                );
+
+                continue;
+            }
+
+            $existing = $resolved['site'];
             $metadata = array_filter([
                 'site_code' => $siteCode,
                 'base_url' => $row['base_url'] ?? null,
@@ -50,16 +70,26 @@ class SiteImporter extends AbstractEntityImporter
 
                 if ($this->shouldWrite($context)) {
                     $existing->name = $row['site_name'] ?? $existing->name;
-                    $existing->primary_domain = $row['domain'] ?? $existing->primary_domain;
+                    if ($domain !== null && ($existing->primary_domain === null || trim((string) $existing->primary_domain) === '')) {
+                        $existing->primary_domain = $domain;
+                    }
                     $existing->status = $status;
                     $existing->is_default = $isDefault || $existing->is_default;
-                    $existing->metadata = array_merge($existing->metadata ?? [], $metadata);
+                    $mergedMeta = array_merge($existing->metadata ?? [], $metadata);
+                    // Preserve non-blank existing site_code; only backfill when blank.
+                    $existingCode = is_array($existing->metadata) ? ($existing->metadata['site_code'] ?? null) : null;
+                    if ($existingCode !== null && trim((string) $existingCode) !== '') {
+                        $mergedMeta['site_code'] = $existingCode;
+                    }
+                    $existing->metadata = $mergedMeta;
                     $existing->save();
+                } elseif ($resolved['site_code_backfill_proposed']) {
+                    $context->siteResolver->backfillSiteCodeIfBlank($existing, $siteCode, true);
                 }
 
                 $context->sitesByCode[$siteCode] = $existing;
 
-                if ($isDefault) {
+                if ($isDefault || $context->site === null || ! $context->site->exists) {
                     $context->site = $existing;
                 }
 
@@ -72,7 +102,7 @@ class SiteImporter extends AbstractEntityImporter
                 $virtual = new TenantSite([
                     'tenant_id' => $context->tenant->id,
                     'name' => $row['site_name'] ?? $siteCode,
-                    'primary_domain' => $row['domain'] ?? null,
+                    'primary_domain' => $domain,
                     'metadata' => $metadata,
                     'is_default' => $isDefault,
                 ]);
@@ -90,7 +120,7 @@ class SiteImporter extends AbstractEntityImporter
                 'tenant_id' => $context->tenant->id,
                 'name' => $row['site_name'] ?? $siteCode,
                 'type' => TenantSiteType::Website->value,
-                'primary_domain' => $row['domain'] ?? null,
+                'primary_domain' => $domain,
                 'status' => $status->value,
                 'metadata' => $metadata,
                 'is_default' => $isDefault,

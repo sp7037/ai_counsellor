@@ -71,6 +71,67 @@ CSV,
         return compact('tenant', 'directFee', 'diplomaFee');
     }
 
+    public function test_dry_run_reports_legacy_fee_backfill_as_update_not_insert(): void
+    {
+        ['tenant' => $tenant, 'directFee' => $directFee, 'diplomaFee' => $diplomaFee] = $this->seedLegacyUnlinkedFees();
+
+        $report = $this->decodeReportAfter(function (): void {
+            $this->dryRunBulkImport($this->legacyFeeBackfillBundle(), 'TEST001', 'TEST-MAIN');
+        }, 'TEST001');
+
+        $feeEntries = collect($report['entries'] ?? [])->where('entity', 'knowledge_fee');
+        $this->assertSame(2, $feeEntries->where('action', 'update')->count());
+        $this->assertSame(0, $feeEntries->where('action', 'insert')->count());
+        $this->assertSame(2, KnowledgeFee::query()->where('tenant_id', $tenant->id)->count());
+        $this->assertNull($directFee->fresh()->course_id);
+        $this->assertNull($diplomaFee->fresh()->course_id);
+    }
+
+    public function test_same_amount_for_another_course_is_not_matched(): void
+    {
+        ['tenant' => $tenant] = $this->createWidgetReadyTenant([
+            'external_code' => 'TEST001',
+            'name' => 'Other Course Fee Tenant',
+        ]);
+        $this->createTenantSiteWithCode($tenant, 'TEST-MAIN');
+
+        $otherCourse = new Course([
+            'uuid' => (string) str()->uuid(),
+            'name' => 'Other Course',
+            'slug' => 'other-course',
+            'course_code' => 'OTHER-1',
+            'status' => \App\Enums\Configuration\CatalogueStatus::Active->value,
+        ]);
+        $otherCourse->tenant_id = $tenant->id;
+        $otherCourse->save();
+
+        KnowledgeFee::query()->create([
+            'tenant_id' => $tenant->id,
+            'label' => 'Other Course Fee',
+            'fee_type' => KnowledgeFeeType::Exact->value,
+            'amount_minor' => 2150000,
+            'currency' => 'INR',
+            'course_id' => $otherCourse->id,
+            'fee_code' => null,
+            'status' => KnowledgePublishableStatus::Published->value,
+            'published_at' => now(),
+        ]);
+
+        $this->withLocalEnvironment(function (): void {
+            $this->commitBulkImport($this->legacyFeeBackfillBundle(), 'TEST001', 'TEST-MAIN');
+        });
+
+        $otherFee = KnowledgeFee::query()->where('tenant_id', $tenant->id)->where('course_id', $otherCourse->id)->firstOrFail();
+        $this->assertNull($otherFee->fee_code);
+        $this->assertSame($otherCourse->id, $otherFee->course_id);
+
+        $cmsFees = KnowledgeFee::query()
+            ->where('tenant_id', $tenant->id)
+            ->whereNotNull('fee_code')
+            ->count();
+        $this->assertSame(2, $cmsFees);
+    }
+
     public function test_fee_import_backfills_course_id_and_fee_code_preserving_ids(): void
     {
         ['tenant' => $tenant, 'directFee' => $directFee, 'diplomaFee' => $diplomaFee] = $this->seedLegacyUnlinkedFees();

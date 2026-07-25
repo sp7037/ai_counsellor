@@ -7,7 +7,6 @@ use App\Enums\Knowledge\KnowledgePublishableStatus;
 use App\Models\KnowledgeFee;
 use App\Services\BulkImport\AbstractEntityImporter;
 use App\Services\BulkImport\ImportContext;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -67,10 +66,19 @@ class FeeImporter extends AbstractEntityImporter
             $institution = $context->institutionByCode($row['institution_code'] ?? null);
             $currency = strtoupper((string) ($row['currency'] ?? 'INR'));
             $label = $variantLabel;
+            $courseId = $course->id !== null ? (int) $course->id : null;
 
-            $match = $course->id !== null
-                ? $this->resolveExisting($context, $feeCode, (int) $course->id, $variantLabel, $amountMinor, $currency, $rowNumber)
-                : ['fee' => null, 'conflict' => false];
+            // Always attempt legacy matching — including dry-run when the course is still virtual (id null).
+            $match = $this->resolveExisting(
+                $context,
+                $feeCode,
+                $courseId,
+                $courseCode,
+                $variantLabel,
+                $amountMinor,
+                $currency,
+                $rowNumber,
+            );
 
             if ($match['conflict']) {
                 continue;
@@ -82,13 +90,13 @@ class FeeImporter extends AbstractEntityImporter
                 'fee_type' => $feeType->value,
                 'amount_minor' => $amountMinor,
                 'currency' => $currency,
-                'course_id' => $course->id,
+                'course_id' => $courseId ?? $existing?->course_id,
                 'institution_id' => $institution?->id ?? $existing?->institution_id,
                 'notes' => $row['notes'] ?? $existing?->notes,
-                'status' => $status->value,
+                'status' => $this->preserveCompatibleStatus($existing, $status)->value,
             ];
 
-            if ($status === KnowledgePublishableStatus::Published) {
+            if ($attributes['status'] === KnowledgePublishableStatus::Published->value) {
                 $attributes['published_at'] = $existing?->published_at ?? now();
             }
 
@@ -151,7 +159,8 @@ class FeeImporter extends AbstractEntityImporter
     private function resolveExisting(
         ImportContext $context,
         ?string $feeCode,
-        int $courseId,
+        ?int $courseId,
+        string $courseCode,
         string $variantLabel,
         int $amountMinor,
         string $currency,
@@ -179,36 +188,39 @@ class FeeImporter extends AbstractEntityImporter
             }
         }
 
-        $byCourseVariant = KnowledgeFee::query()
-            ->where('tenant_id', $context->tenant->id)
-            ->where('course_id', $courseId);
+        if ($courseId !== null) {
+            $byCourseVariant = KnowledgeFee::query()
+                ->where('tenant_id', $context->tenant->id)
+                ->where('course_id', $courseId);
 
-        if (Schema::hasColumn('knowledge_fees', 'variant_label')) {
-            $byCourseVariant->where(function ($query) use ($variantLabel): void {
-                $query->where('variant_label', $variantLabel)->orWhere('label', $variantLabel);
-            });
-        } else {
-            $byCourseVariant->where('label', $variantLabel);
-        }
+            if (Schema::hasColumn('knowledge_fees', 'variant_label')) {
+                $byCourseVariant->where(function ($query) use ($variantLabel): void {
+                    $query->where('variant_label', $variantLabel)->orWhere('label', $variantLabel);
+                });
+            } else {
+                $byCourseVariant->where('label', $variantLabel);
+            }
 
-        $linked = $byCourseVariant->get();
-        if ($linked->count() === 1) {
-            return ['fee' => $linked->first(), 'conflict' => false];
-        }
-        if ($linked->count() > 1) {
-            $context->report->recordConflict(
-                $this->fileName(),
-                $rowNumber,
-                "Ambiguous linked fee match for {$variantLabel}; no write.",
-                $feeCode ?? $variantLabel,
-            );
+            $linked = $byCourseVariant->get();
+            if ($linked->count() === 1) {
+                return ['fee' => $linked->first(), 'conflict' => false];
+            }
+            if ($linked->count() > 1) {
+                $context->report->recordConflict(
+                    $this->fileName(),
+                    $rowNumber,
+                    "Ambiguous linked fee match for {$variantLabel}; no write.",
+                    $feeCode ?? $variantLabel,
+                );
 
-            return ['fee' => null, 'conflict' => true];
+                return ['fee' => null, 'conflict' => true];
+            }
         }
 
         return $this->matchLegacyUnlinked(
             $context,
             $courseId,
+            $courseCode,
             $variantLabel,
             $amountMinor,
             $currency,
@@ -224,7 +236,8 @@ class FeeImporter extends AbstractEntityImporter
      */
     private function matchLegacyUnlinked(
         ImportContext $context,
-        int $courseId,
+        ?int $courseId,
+        string $courseCode,
         string $variantLabel,
         int $amountMinor,
         string $currency,
@@ -236,16 +249,28 @@ class FeeImporter extends AbstractEntityImporter
             ->where('amount_minor', $amountMinor)
             ->where('currency', $currency)
             ->where(function ($query) use ($courseId): void {
-                $query->whereNull('course_id')->orWhere('course_id', $courseId);
+                $query->whereNull('course_id');
+                if ($courseId !== null) {
+                    $query->orWhere('course_id', $courseId);
+                }
             })
             ->whereIn('status', [
                 KnowledgePublishableStatus::Published->value,
                 KnowledgePublishableStatus::Draft->value,
             ])
-            ->get();
+            ->get()
+            // Never match a fee already linked to a different course.
+            ->filter(function (KnowledgeFee $fee) use ($courseId): bool {
+                if ($fee->course_id === null) {
+                    return true;
+                }
+
+                return $courseId !== null && (int) $fee->course_id === $courseId;
+            })
+            ->values();
 
         $normalizedVariant = $this->normalizeLabel($variantLabel);
-        $matched = $candidates->filter(function (KnowledgeFee $fee) use ($normalizedVariant, $variantLabel): bool {
+        $matched = $candidates->filter(function (KnowledgeFee $fee) use ($normalizedVariant, $courseCode): bool {
             $label = $this->normalizeLabel((string) $fee->label);
             $existingVariant = Schema::hasColumn('knowledge_fees', 'variant_label')
                 ? $this->normalizeLabel((string) ($fee->variant_label ?? ''))
@@ -260,7 +285,16 @@ class FeeImporter extends AbstractEntityImporter
             }
 
             // Legacy labels often embed the variant, e.g. "CMS ED – IRME Institute Direct Programme Total Fee"
-            return $normalizedVariant !== '' && str_contains($label, $normalizedVariant);
+            if ($normalizedVariant !== '' && str_contains($label, $normalizedVariant)) {
+                return true;
+            }
+
+            // Strong CMS ED evidence: unique amount + CMS ED tokens in label when importing CMS-ED.
+            if (strtoupper($courseCode) === 'CMS-ED' && $this->labelLooksLikeCmsEd($label)) {
+                return $normalizedVariant === '' || str_contains($label, $normalizedVariant) || $this->variantTokensPresent($label, $normalizedVariant);
+            }
+
+            return false;
         })->values();
 
         if ($matched->count() === 1) {
@@ -292,6 +326,44 @@ class FeeImporter extends AbstractEntityImporter
         }
 
         return ['fee' => null, 'conflict' => false];
+    }
+
+    private function labelLooksLikeCmsEd(string $normalizedLabel): bool
+    {
+        return str_contains($normalizedLabel, 'cms ed')
+            || str_contains($normalizedLabel, 'cmsed')
+            || str_contains($normalizedLabel, 'primary health care');
+    }
+
+    private function variantTokensPresent(string $normalizedLabel, string $normalizedVariant): bool
+    {
+        $tokens = array_values(array_filter(explode(' ', $normalizedVariant), fn (string $t): bool => mb_strlen($t) >= 4));
+        if ($tokens === []) {
+            return false;
+        }
+
+        $hits = 0;
+        foreach ($tokens as $token) {
+            if (str_contains($normalizedLabel, $token)) {
+                $hits++;
+            }
+        }
+
+        return $hits >= max(2, (int) ceil(count($tokens) * 0.5));
+    }
+
+    private function preserveCompatibleStatus(?KnowledgeFee $existing, KnowledgePublishableStatus $incoming): KnowledgePublishableStatus
+    {
+        if ($existing === null) {
+            return $incoming;
+        }
+
+        // Preserve published status on matched legacy rows when incoming is also published or draft-blocked.
+        if ($existing->status === KnowledgePublishableStatus::Published) {
+            return KnowledgePublishableStatus::Published;
+        }
+
+        return $incoming;
     }
 
     private function normalizeLabel(string $value): string

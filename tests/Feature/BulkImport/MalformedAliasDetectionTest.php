@@ -81,6 +81,81 @@ class MalformedAliasDetectionTest extends TestCase
         return compact('malformed');
     }
 
+    public function test_malformed_alias_detected_after_domain_based_site_matching(): void
+    {
+        $tenant = Tenant::factory()->create([
+            'name' => 'IRME INSTITUTE',
+            'slug' => 'irme001',
+            'external_code' => null,
+        ]);
+        $site = $tenant->sites()->create([
+            'uuid' => (string) str()->uuid(),
+            'name' => 'Live Site',
+            'type' => \App\Enums\Tenancy\TenantSiteType::Website->value,
+            'primary_domain' => 'irme.in',
+            'status' => \App\Enums\Tenancy\TenantSiteStatus::Active->value,
+            'metadata' => [],
+            'is_default' => true,
+        ]);
+
+        $malformedText = 'CMS ED CMSED CMS-ED CMS course Primary Health Care Primary Health Care CMS ED Community Medical Service and Essential Drugs cms ki fee cms ed fees cmsed fees';
+        $malformed = app(KnowledgeAliasResolver::class)->createAlias($tenant, [
+            'canonical_label' => 'Primary Health Care (CMS ED)',
+            'alias' => $malformedText,
+            'course_id' => null,
+            'tenant_site_id' => $site->id,
+            'status' => KnowledgeAlias::STATUS_ACTIVE,
+            'priority' => 50,
+        ]);
+
+        $unrelated = app(KnowledgeAliasResolver::class)->createAlias($tenant, [
+            'canonical_label' => 'Admissions',
+            'alias' => 'admissions office hours',
+            'course_id' => null,
+            'tenant_site_id' => $site->id,
+            'status' => KnowledgeAlias::STATUS_ACTIVE,
+            'priority' => 10,
+        ]);
+
+        $bundle = $this->buildMinimalBundle([
+            'tenant_config.csv' => <<<'CSV'
+tenant_code,tenant_name
+IRME001,IRME INSTITUTE
+CSV,
+            'sites.csv' => <<<'CSV'
+site_code,site_name,domain,tenant_code,status,default_site
+IRME-MAIN,IRME Main,https://www.irme.in/,IRME001,active,yes
+CSV,
+            'course_aliases.csv' => <<<'CSV'
+alias,course_code,status
+CMS ED,CMS-ED,active
+CMSED,CMS-ED,active
+CMS course,CMS-ED,active
+CSV,
+        ]);
+
+        $report = $this->decodeReportAfter(function () use ($bundle): void {
+            $this->dryRunBulkImport($bundle, 'irme001', 'IRME-MAIN');
+        }, 'irme001');
+
+        $this->assertTrue($report['resolution']['site']['matched_existing_site'] ?? false);
+        $this->assertSame('normalized_domain', $report['resolution']['site']['matched_by'] ?? null);
+
+        $warnings = collect($report['entries'] ?? [])
+            ->where('action', 'legacy_warning')
+            ->where('reason', 'legacy_malformed_combined_alias');
+        $this->assertGreaterThan(0, $warnings->count());
+        $this->assertStringContainsString(
+            'disable manually',
+            (string) data_get($warnings->first(), 'details.recommended_action'),
+        );
+
+        $malformed->refresh();
+        $unrelated->refresh();
+        $this->assertSame(KnowledgeAlias::STATUS_ACTIVE, $malformed->status);
+        $this->assertSame(KnowledgeAlias::STATUS_ACTIVE, $unrelated->status);
+    }
+
     public function test_dry_run_reports_legacy_malformed_combined_alias_warning(): void
     {
         $this->createTenantByExternalCode('TEST001');
