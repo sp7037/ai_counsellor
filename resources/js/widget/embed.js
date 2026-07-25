@@ -933,6 +933,10 @@
             const path = parsed.pathname.toLowerCase();
             const fileName = path.split('/').pop() || '';
 
+            if (path.includes('shop') || path.includes('store') || /handbook|book/i.test(path)) {
+                return 'Buy / view book';
+            }
+
             if (path.includes('enquiry')) {
                 return 'Open enquiry form';
             }

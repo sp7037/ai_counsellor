@@ -7,6 +7,7 @@ use App\Enums\Conversations\MessageRole;
 use App\Enums\Knowledge\KnowledgeItemStatus;
 use App\Enums\Knowledge\KnowledgeItemType;
 use App\Models\Conversation;
+use App\Models\Course;
 use App\Models\Tenant;
 use Illuminate\Support\Facades\DB;
 
@@ -148,7 +149,7 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
         int $limit,
         ?int $tenantSiteId,
     ): array {
-        $entityTokens = $this->entityTokens($understanding->resolvedEntity);
+        $entityTokens = $this->entityTokensForIntent($tenant, $understanding, $intent);
         $intentTokens = $this->intentTokens($intent);
         $searchTokens = array_values(array_unique(array_merge(
             $entityTokens,
@@ -414,12 +415,59 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
     }
 
     /**
+     * Prefer compact course identifiers for book/product intents so long canonical
+     * labels (e.g. "Primary Health Care (CMS ED)") do not over-filter book FAQs.
+     *
+     * @return list<string>
+     */
+    private function entityTokensForIntent(
+        Tenant $tenant,
+        KnowledgeQueryUnderstanding $understanding,
+        string $intent,
+    ): array {
+        if (in_array($intent, ['book_purchase', 'book_price'], true) && $understanding->resolvedCourseId !== null) {
+            $course = Course::query()
+                ->where('tenant_id', $tenant->id)
+                ->whereKey($understanding->resolvedCourseId)
+                ->first();
+
+            if ($course !== null) {
+                foreach ([$course->short_name ?? null, $course->course_code ?? null] as $label) {
+                    $tokens = $this->entityTokens($label !== null ? str_replace(['-', '_'], ' ', (string) $label) : null);
+                    if ($tokens !== []) {
+                        return $tokens;
+                    }
+                }
+            }
+        }
+
+        $tokens = $this->entityTokens($understanding->resolvedEntity);
+
+        // Soften long descriptive labels: keep abbreviation-like / trailing course tokens.
+        if (in_array($intent, ['book_purchase', 'book_price'], true) && count($tokens) > 3) {
+            $compact = array_values(array_filter(
+                $tokens,
+                static fn (string $token): bool => mb_strlen($token) <= 4 || preg_match('/^[a-z]{1,5}\d*$/u', $token) === 1,
+            ));
+            if ($compact !== []) {
+                return $compact;
+            }
+
+            return array_slice($tokens, -2);
+        }
+
+        return $tokens;
+    }
+
+    /**
      * @return list<string>
      */
     private function intentTokens(string $intent): array
     {
         return match ($intent) {
             'fee' => ['fee', 'fees', 'cost', 'price', 'charge', 'inr'],
+            'book_purchase' => ['book', 'handbook', 'manual', 'buy', 'order', 'purchase', 'shop', 'store'],
+            'book_price' => ['book', 'handbook', 'manual', 'price', 'cost', 'inr', 'shop', 'store'],
             'eligibility' => ['eligibility', 'eligible', 'qualify', 'criteria'],
             'duration' => ['duration', 'months', 'years', 'semester', 'semesters'],
             'admission' => ['admission', 'apply', 'application', 'registration', 'enrol', 'enroll'],

@@ -4,7 +4,6 @@ namespace App\Services\Knowledge;
 
 use App\Models\Tenant;
 use App\Models\TenantSite;
-use App\Services\Leads\ProgressiveLeadQualificationService;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -19,6 +18,7 @@ class KnowledgeSearchDryRunService
         private readonly PublishedKnowledgeSearchService $search,
         private readonly CounsellorSettingsService $counsellorSettings,
         private readonly StructuredFeeResolver $structuredFees,
+        private readonly StructuredDocumentResolver $structuredDocuments,
         private readonly KnowledgeEvidenceComposer $evidenceComposer,
     ) {}
 
@@ -77,9 +77,38 @@ class KnowledgeSearchDryRunService
         $missing = $bundle['missing_intents'];
         $understanding = $bundle['understanding'];
 
-        $structuredFees = in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null
-            ? $this->structuredFees->resolveForUnderstanding($tenant, $understanding, $siteId)
-            : ['course' => null, 'fees' => [], 'course_id' => null, 'source' => 'none'];
+        $structuredFeeSkipReason = null;
+        $structuredFees = ['course' => null, 'fees' => [], 'course_id' => null, 'source' => 'none'];
+        if ($this->queryUnderstanding->hasCourseFeeIntent($understanding->intents) && $understanding->resolvedEntity !== null) {
+            $structuredFees = $this->structuredFees->resolveForUnderstanding($tenant, $understanding, $siteId);
+            if (($structuredFees['fees'] ?? []) === []) {
+                $structuredFeeSkipReason = 'no_published_fees';
+            }
+        } elseif ($this->queryUnderstanding->hasBookProductIntent($understanding->intents)) {
+            $structuredFeeSkipReason = 'book_product_intent_override';
+        } elseif (! in_array('fee', $understanding->intents, true)) {
+            $structuredFeeSkipReason = 'no_fee_intent';
+        } elseif ($understanding->resolvedEntity === null) {
+            $structuredFeeSkipReason = 'no_resolved_entity';
+        }
+
+        $structuredDocuments = ['course' => null, 'documents' => [], 'store_link' => null, 'course_id' => null, 'source' => 'none'];
+        $bookKnowledge = [];
+        if ($this->queryUnderstanding->hasBookProductIntent($understanding->intents) && $understanding->resolvedEntity !== null) {
+            $structuredDocuments = $this->structuredDocuments->resolveForUnderstanding($tenant, $understanding, $siteId);
+            $bookKnowledge = array_values(array_filter(
+                array_merge(
+                    $byIntent['book_purchase'] ?? [],
+                    $byIntent['book_price'] ?? [],
+                    $items,
+                ),
+                static function (array $hit): bool {
+                    $blob = mb_strtolower(trim(((string) ($hit['title'] ?? '')).' '.((string) ($hit['excerpt'] ?? ''))));
+
+                    return (bool) preg_match('/\b(book|handbook|manual|shop|store|buy|order|essential drugs)\b/u', $blob);
+                },
+            ));
+        }
 
         $candidates = [];
         foreach ($items as $item) {
@@ -106,28 +135,48 @@ class KnowledgeSearchDryRunService
             );
         }
 
-        $responseType = ($structuredFees['fees'] ?? []) !== []
+        $hasBookAnswer = ($structuredDocuments['store_link'] ?? null) !== null || $bookKnowledge !== [];
+        $hasFeeAnswer = ($structuredFees['fees'] ?? []) !== [];
+        $structuredResolverSelected = $hasBookAnswer
+            ? 'structured_document'
+            : ($hasFeeAnswer ? 'structured_fee' : 'none');
+
+        $responseType = $hasBookAnswer || $hasFeeAnswer
             ? 'knowledge_answer'
             : $this->proposeResponseType($understanding, $aliasResult, $items, $missing);
-        $answerPreview = ($structuredFees['fees'] ?? []) !== []
-            ? $this->evidenceComposer->composeFeeAnswer(
+
+        if ($hasBookAnswer) {
+            $bookIntent = in_array('book_price', $understanding->intents, true) ? 'book_price' : 'book_purchase';
+            $answerPreview = $this->evidenceComposer->composeBookAnswer(
+                $bookIntent,
+                (string) ($structuredDocuments['course']?->short_name
+                    ?: $structuredDocuments['course']?->name
+                    ?: $understanding->resolvedEntity),
+                is_array($structuredDocuments['store_link'] ?? null) ? $structuredDocuments['store_link'] : null,
+                $bookKnowledge,
+                $understanding->languageStyle,
+            );
+        } elseif ($hasFeeAnswer) {
+            $answerPreview = $this->evidenceComposer->composeFeeAnswer(
                 (string) ($structuredFees['course']?->short_name
                     ?: $structuredFees['course']?->name
                     ?: $understanding->resolvedEntity),
                 $structuredFees['fees'],
                 $understanding->languageStyle,
-            )
-            : $this->previewAnswer($responseType, $items, $understanding, $tenant, $siteId);
+            );
+        } else {
+            $answerPreview = $this->previewAnswer($responseType, $items, $understanding, $tenant, $siteId);
+        }
 
         $site = $siteId !== null ? TenantSite::query()->where('tenant_id', $tenant->id)->where('id', $siteId)->first() : null;
         $settings = $this->counsellorSettings->effective($tenant, $site);
         $progressiveEnabled = (bool) ($settings['progressive_qualification']['enabled'] ?? true);
         $wouldActivate = $progressiveEnabled && in_array($responseType, ['knowledge_answer', 'partial_answer'], true);
-        $nextField = $wouldActivate
-            ? ($settings['progressive_qualification']['required_fields'][0]
-                ?? $settings['progressive_qualification']['field_order'][0]
-                ?? 'full_name')
-            : null;
+        $required = array_values(array_map(
+            'strval',
+            (array) ($settings['progressive_qualification']['required_fields'] ?? ['full_name', 'mobile']),
+        ));
+        $nextField = $wouldActivate ? ($required[0] ?? 'full_name') : null;
 
         $afterCounts = $this->mutationCounts($tenant);
         $writes = [];
@@ -137,23 +186,41 @@ class KnowledgeSearchDryRunService
             }
         }
 
+        $canonicalCourse = $structuredDocuments['course']?->name
+            ?? $structuredFees['course']?->name
+            ?? $understanding->resolvedEntity;
+
         return [
             'original_query' => $question,
             'normalised_query' => $understanding->normalisedMessage,
             'meaningful_tokens' => $understanding->meaningfulTokens,
             'language_style' => $understanding->languageStyle,
             'detected_intents' => $understanding->intents,
+            'detected_intent' => $understanding->intents[0] ?? null,
             'alias_resolution' => [
                 'status' => $aliasResult['status'],
                 'hits' => $aliasResult['hits'],
             ],
             'resolved_entity' => $understanding->resolvedEntity,
             'explicit_course' => $understanding->entityResolvedFromMessage,
-            'canonical_course' => $structuredFees['course']?->name ?? $understanding->resolvedEntity,
-            'resolved_course_id' => $understanding->resolvedCourseId ?? $structuredFees['course_id'],
+            'canonical_course' => $canonicalCourse,
+            'resolved_course_id' => $understanding->resolvedCourseId
+                ?? $structuredDocuments['course_id']
+                ?? $structuredFees['course_id'],
             'alias_used' => $aliasResult['hits'][0]['alias'] ?? null,
+            'structured_resolver_selected' => $structuredResolverSelected,
+            'structured_fee_resolver_skipped_reason' => $structuredFeeSkipReason,
             'structured_fees' => $structuredFees['fees'],
             'fee_source' => $structuredFees['source'],
+            'document_store_link_result' => $structuredDocuments['store_link'],
+            'book_knowledge_result' => array_map(
+                static fn (array $hit): array => [
+                    'uuid' => $hit['uuid'] ?? null,
+                    'title' => $hit['title'] ?? null,
+                    'score' => $hit['score'] ?? 0,
+                ],
+                array_slice($bookKnowledge, 0, 5),
+            ),
             'publication_status' => collect($structuredFees['fees'])->pluck('status')->unique()->values()->all(),
             'tenant' => ['id' => $tenant->id, 'uuid' => $tenant->uuid, 'name' => $tenant->name, 'external_code' => $tenant->external_code ?? null],
             'site' => $site ? ['id' => $site->id, 'uuid' => $site->uuid, 'name' => $site->name] : null,
@@ -170,6 +237,10 @@ class KnowledgeSearchDryRunService
             'fallback_counter_effect' => in_array($responseType, ['fallback', 'clarification', 'handoff_offer'], true),
             'progressive_lead_would_activate' => $wouldActivate,
             'next_lead_field' => $nextField,
+            'next_missing_lead_field' => $nextField,
+            'location_already_present' => false,
+            'location_source' => null,
+            'lead_complete' => false,
             'database_writes_detected' => $writes,
             'secrets_redacted' => true,
         ];

@@ -93,14 +93,24 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
                 <div><dt class="text-xs text-zinc-500">Tokens</dt><dd>{{ implode(', ', $result['meaningful_tokens'] ?? []) }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Language</dt><dd>{{ $result['language_style'] }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Intents</dt><dd>{{ implode(', ', $result['detected_intents'] ?? []) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Detected intent</dt><dd>{{ $result['detected_intent'] ?: '—' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Alias status</dt><dd>{{ $result['alias_resolution']['status'] ?? '—' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Entity</dt><dd>{{ $result['resolved_entity'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Explicit course</dt><dd>{{ ! empty($result['explicit_course']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Canonical course</dt><dd>{{ $result['canonical_course'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Structured resolver</dt><dd>{{ $result['structured_resolver_selected'] ?? '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Fee resolver skipped</dt><dd>{{ $result['structured_fee_resolver_skipped_reason'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Store link</dt><dd class="break-words">{{ $result['document_store_link_result']['url'] ?? '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Book knowledge hits</dt><dd>{{ count($result['book_knowledge_result'] ?? []) }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Ambiguity</dt><dd>{{ $result['ambiguity_state'] }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Location</dt><dd>{{ $result['resolved_location'] ?: '—' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Response type</dt><dd class="text-white">{{ $result['proposed_response_type'] }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Fallback counter effect</dt><dd>{{ ! empty($result['fallback_counter_effect']) ? 'yes' : 'no' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Progressive lead would activate</dt><dd>{{ ! empty($result['progressive_lead_would_activate']) ? 'yes' : 'no' }}</dd></div>
-                <div><dt class="text-xs text-zinc-500">Next lead field</dt><dd>{{ $result['next_lead_field'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Next lead field</dt><dd>{{ ($result['next_missing_lead_field'] ?? $result['next_lead_field'] ?? null) ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Location already present</dt><dd>{{ ! empty($result['location_already_present']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Location source</dt><dd>{{ $result['location_source'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Lead complete</dt><dd>{{ ! empty($result['lead_complete']) ? 'yes' : 'no' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">DB writes detected</dt><dd>{{ empty($result['database_writes_detected']) ? 'none' : 'unexpected' }}</dd></div>
             </dl>
 

@@ -145,6 +145,11 @@ class ProgressiveLeadQualificationService
             'missing_fields' => $this->missingFields($tenant, $this->knownFields($lead)),
             'contact_ready' => $lead !== null && $this->isContactReady($tenant, $this->knownFields($lead)),
             'invalid_mobile' => $invalidMobile,
+            'location_already_present' => in_array('location', $this->knownFields($lead), true),
+            'location_source' => $this->locationSource($lead),
+            'lead_complete' => $lead !== null
+                && $this->missingFields($tenant, $this->knownFields($lead)) === []
+                && $this->isContactReady($tenant, $this->knownFields($lead)),
         ];
     }
 
@@ -313,7 +318,7 @@ class ProgressiveLeadQualificationService
 
         $substantiveIntents = array_intersect(
             $understanding?->intents ?? [],
-            ['fee', 'eligibility', 'admission', 'duration', 'documents', 'location', 'centre', 'overview', 'intake'],
+            ['fee', 'eligibility', 'admission', 'duration', 'documents', 'location', 'centre', 'overview', 'intake', 'book_purchase', 'book_price'],
         );
         if ($substantiveIntents !== []) {
             return true;
@@ -694,8 +699,10 @@ class ProgressiveLeadQualificationService
 
             $askCount = (int) ($asked['ask_count'] ?? 0);
             $lastTurn = (int) ($asked['last_asked_turn'] ?? 0);
+            $inCooldown = $askCount > 0 && ($visitorTurns - $lastTurn) < $reaskAfter;
 
-            if ($askCount > 0 && ($visitorTurns - $lastTurn) < $reaskAfter) {
+            // Required fields must never be skipped during cooldown — resume after factual interruptions.
+            if ($inCooldown && ! $this->fieldIsRequired($tenant, $field)) {
                 continue;
             }
 
@@ -837,13 +844,13 @@ class ProgressiveLeadQualificationService
 
     private function fieldEnabled(Tenant $tenant, string $field): bool
     {
-        $cfg = $tenant->settings?->metadata['progressive_qualification'] ?? [];
+        $cfg = $this->progressiveConfig($tenant);
         $disabled = array_map('strval', (array) ($cfg['disabled_fields'] ?? []));
         if (in_array($field, $disabled, true)) {
             return false;
         }
 
-        $requiredFields = array_map('strval', (array) ($cfg['required_fields'] ?? config('leads.progressive.required_fields', [])));
+        $requiredFields = $this->requiredFields($tenant);
         $optionalFields = array_map('strval', (array) ($cfg['optional_fields'] ?? config('leads.progressive.optional_fields', [])));
 
         $requiredMap = [
@@ -875,9 +882,15 @@ class ProgressiveLeadQualificationService
      */
     private function contactReadyFields(Tenant $tenant): array
     {
-        $cfg = $tenant->settings?->metadata['progressive_qualification']['contact_ready_fields'] ?? null;
-        if (is_array($cfg) && $cfg !== []) {
-            return array_values(array_map('strval', $cfg));
+        $cfg = $this->progressiveConfig($tenant);
+        if (is_array($cfg['contact_ready_fields'] ?? null) && $cfg['contact_ready_fields'] !== []) {
+            return array_values(array_map('strval', $cfg['contact_ready_fields']));
+        }
+
+        // When bulk import / required fields include location/course, treat them as contact-ready too.
+        $required = $this->requiredFields($tenant);
+        if ($required !== []) {
+            return $required;
         }
 
         $fields = config('leads.progressive.contact_ready_fields', ['full_name', 'mobile']);
@@ -889,6 +902,115 @@ class ProgressiveLeadQualificationService
         }
 
         return array_values(array_unique($fields));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function requiredFields(Tenant $tenant): array
+    {
+        $cfg = $this->progressiveConfig($tenant);
+        if (is_array($cfg['required_fields'] ?? null) && $cfg['required_fields'] !== []) {
+            return array_values(array_map('strval', $cfg['required_fields']));
+        }
+
+        return array_values(array_map(
+            'strval',
+            (array) config('leads.progressive.required_fields', ['full_name', 'mobile']),
+        ));
+    }
+
+    private function fieldIsRequired(Tenant $tenant, string $field): bool
+    {
+        return in_array($field, $this->requiredFields($tenant), true)
+            || in_array($field, ['full_name', 'mobile'], true);
+    }
+
+    /**
+     * Resolve progressive config, including legacy bulk-import `lead_required_fields`.
+     *
+     * @return array<string, mixed>
+     */
+    private function progressiveConfig(Tenant $tenant): array
+    {
+        $metadata = is_array($tenant->settings?->metadata) ? $tenant->settings->metadata : [];
+        $cfg = is_array($metadata['progressive_qualification'] ?? null)
+            ? $metadata['progressive_qualification']
+            : [];
+
+        $hasExplicitRequired = is_array($cfg['required_fields'] ?? null) && $cfg['required_fields'] !== [];
+        if (! $hasExplicitRequired) {
+            $mapped = $this->mapLeadRequiredFields($metadata['lead_required_fields'] ?? null);
+            if ($mapped !== []) {
+                $cfg['required_fields'] = $mapped;
+                if (! is_array($cfg['contact_ready_fields'] ?? null) || $cfg['contact_ready_fields'] === []) {
+                    $cfg['contact_ready_fields'] = $mapped;
+                }
+                foreach (['location', 'interested_entity'] as $field) {
+                    if (in_array($field, $mapped, true)) {
+                        $cfg[$field.'_required'] = true;
+                    }
+                }
+            }
+        }
+
+        return $cfg;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function mapLeadRequiredFields(mixed $raw): array
+    {
+        if (is_array($raw)) {
+            $parts = $raw;
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $parts = preg_split('/[|,]+/', $raw) ?: [];
+        } else {
+            return [];
+        }
+
+        $map = [
+            'name' => 'full_name',
+            'full_name' => 'full_name',
+            'fullname' => 'full_name',
+            'mobile' => 'mobile',
+            'phone' => 'mobile',
+            'city' => 'location',
+            'location' => 'location',
+            'course' => 'interested_entity',
+            'interested_entity' => 'interested_entity',
+            'programme' => 'interested_entity',
+            'email' => 'email',
+            'preferred_contact_time' => 'preferred_contact_time',
+            'start_timeline' => 'start_timeline',
+        ];
+
+        $out = [];
+        foreach ($parts as $part) {
+            $key = strtolower(trim((string) $part));
+            if ($key === '' || ! isset($map[$key])) {
+                continue;
+            }
+            $out[] = $map[$key];
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    private function locationSource(?Lead $lead): ?string
+    {
+        if ($lead === null) {
+            return null;
+        }
+
+        $meta = is_array($lead->metadata) ? $lead->metadata : [];
+        $source = trim((string) ($meta['location_source'] ?? $meta['location_provenance'] ?? ''));
+        if ($source !== '') {
+            return $source;
+        }
+
+        return filled($lead->location) || filled($meta['city_state'] ?? null) ? 'lead_profile' : null;
     }
 
     /**
@@ -962,6 +1084,9 @@ class ProgressiveLeadQualificationService
             'missing_fields' => [],
             'contact_ready' => false,
             'invalid_mobile' => false,
+            'location_already_present' => false,
+            'location_source' => null,
+            'lead_complete' => false,
         ];
     }
 }

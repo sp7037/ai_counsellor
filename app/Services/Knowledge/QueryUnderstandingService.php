@@ -37,20 +37,43 @@ class QueryUnderstandingService
 
     /** @var array<string, list<string>> */
     private const INTENT_PHRASES = [
+        'book_purchase' => [
+            'buy book', 'order book', 'purchase book', 'get the book', 'where can i buy',
+            'where can i order', 'buy handbook', 'order handbook', 'purchase handbook',
+            'buy manual', 'order manual',
+        ],
+        'book_price' => [
+            'book price', 'book cost', 'handbook price', 'handbook cost', 'cost of book',
+            'price of book', 'cost of the book', 'price of the book', 'cost of handbook',
+            'price of handbook', 'essential drugs book price', 'medicine book price',
+        ],
         'fee' => ['fee', 'fees', 'cost', 'price', 'charges', 'tuition', 'kitna fee', 'kitni fee'],
         'eligibility' => ['eligibility', 'eligible', 'qualify', 'qualification', 'criteria'],
         'duration' => ['duration', 'how long', 'length', 'months', 'years', 'kitne time'],
         'admission' => ['admission', 'admit', 'enrol', 'enroll', 'enrolment', 'enrollment', 'registration', 'apply', 'application'],
         'documents' => ['document', 'documents', 'docs', 'paperwork', 'certificate required'],
         'overview' => ['overview', 'about', 'what is', 'details', 'information', 'info', 'syllabus'],
-            'location' => ['location', 'where', 'city', 'place', 'available'],
-            'centre' => ['centre', 'center', 'campus', 'branch', 'college'],
-            'address' => ['address', 'located', 'map'],
-            'delivery_mode' => ['delivery', 'mode', 'offline', 'classroom', 'hybrid', 'distance'],
-            'online' => ['online', 'virtual', 'live class', 'live classes'],
+        'location' => ['location', 'where', 'city', 'place', 'available'],
+        'centre' => ['centre', 'center', 'campus', 'branch', 'college'],
+        'address' => ['address', 'located', 'map'],
+        'delivery_mode' => ['delivery', 'mode', 'offline', 'classroom', 'hybrid', 'distance'],
+        'online' => ['online', 'virtual', 'live class', 'live classes'],
         'exam' => ['exam', 'exams', 'examination', 'test', 'assessment'],
         'certification' => ['certification', 'certificate', 'diploma', 'degree', 'recognised', 'recognized'],
         'intake' => ['intake', 'batch', 'batches', 'start date', 'commencement', 'session starts'],
+    ];
+
+    /** Product/document phrases — never used as course aliases. */
+    private const BOOK_PRODUCT_PHRASES = [
+        'book', 'handbook', 'manual', 'essential drugs book', 'medicine book', 'essential drug book',
+    ];
+
+    private const BOOK_PURCHASE_PHRASES = [
+        'buy', 'order', 'purchase', 'get the book', 'where can i buy', 'where can i order',
+    ];
+
+    private const BOOK_PRICE_PHRASES = [
+        'price', 'cost', 'kitna', 'kitni',
     ];
 
     /** @var list<string> */
@@ -288,6 +311,11 @@ class QueryUnderstandingService
         $found = [];
 
         foreach (self::INTENT_PHRASES as $intent => $phrases) {
+            // Book intents are applied via explicit product precedence below.
+            if (in_array($intent, ['book_purchase', 'book_price'], true)) {
+                continue;
+            }
+
             foreach ($phrases as $phrase) {
                 $phrase = mb_strtolower($phrase);
                 if (str_contains($phrase, ' ')) {
@@ -302,7 +330,104 @@ class QueryUnderstandingService
             }
         }
 
+        return $this->applyBookIntentPrecedence($normalised, $meaningfulTokens, $found);
+    }
+
+    /**
+     * Latest-message product/document intent overrides course-fee and generic location intents.
+     *
+     * Precedence: book_purchase → book_price → fee → general course info.
+     *
+     * @param  list<string>  $meaningfulTokens
+     * @param  array<string, true>  $found
+     * @return list<string>
+     */
+    private function applyBookIntentPrecedence(string $normalised, array $meaningfulTokens, array $found): array
+    {
+        $hasBookProduct = $this->matchesAnyPhrase($normalised, $meaningfulTokens, self::BOOK_PRODUCT_PHRASES);
+        if (! $hasBookProduct) {
+            return array_keys($found);
+        }
+
+        $hasPurchase = $this->matchesAnyPhrase($normalised, $meaningfulTokens, self::BOOK_PURCHASE_PHRASES);
+        $hasPriceCue = $this->matchesAnyPhrase($normalised, $meaningfulTokens, self::BOOK_PRICE_PHRASES)
+            || isset($found['fee']);
+
+        // Explicit course-fee wording without treating product "cost/price" as fee.
+        $hasExplicitCourseFee = (bool) preg_match(
+            '/\b(course\s+fee|programme\s+fee|program\s+fee|tuition|fees?\b)/u',
+            $normalised,
+        );
+
+        if ($hasPurchase) {
+            unset($found['fee'], $found['location'], $found['documents'], $found['overview']);
+            $ordered = ['book_purchase' => true];
+            foreach ($found as $intent => $_) {
+                $ordered[$intent] = true;
+            }
+
+            return array_keys($ordered);
+        }
+
+        if ($hasPriceCue && ! $hasExplicitCourseFee) {
+            unset($found['fee'], $found['location'], $found['documents']);
+            $ordered = ['book_price' => true];
+            foreach ($found as $intent => $_) {
+                $ordered[$intent] = true;
+            }
+
+            return array_keys($ordered);
+        }
+
         return array_keys($found);
+    }
+
+    /**
+     * @param  list<string>  $meaningfulTokens
+     * @param  list<string>  $phrases
+     */
+    private function matchesAnyPhrase(string $normalised, array $meaningfulTokens, array $phrases): bool
+    {
+        $haystack = ' '.$normalised.' ';
+        $tokenSet = array_fill_keys($meaningfulTokens, true);
+
+        foreach ($phrases as $phrase) {
+            $phrase = mb_strtolower(trim($phrase));
+            if ($phrase === '') {
+                continue;
+            }
+            if (str_contains($phrase, ' ')) {
+                if (str_contains($haystack, ' '.$phrase.' ')) {
+                    return true;
+                }
+            } elseif (isset($tokenSet[$phrase]) || preg_match('/\b'.preg_quote($phrase, '/').'\b/u', $normalised)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the latest message has genuine course-fee intent (not book/product).
+     *
+     * @param  list<string>  $intents
+     */
+    public function hasCourseFeeIntent(array $intents): bool
+    {
+        if (in_array('book_purchase', $intents, true) || in_array('book_price', $intents, true)) {
+            return false;
+        }
+
+        return in_array('fee', $intents, true);
+    }
+
+    /**
+     * @param  list<string>  $intents
+     */
+    public function hasBookProductIntent(array $intents): bool
+    {
+        return in_array('book_purchase', $intents, true) || in_array('book_price', $intents, true);
     }
 
     /**

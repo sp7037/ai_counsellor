@@ -79,10 +79,70 @@ class AssistantWidgetImporter extends AbstractEntityImporter
         if ($settingsUpdates !== [] || $metadataUpdates !== []) {
             $settings = TenantSettings::query()->firstOrCreate(['tenant_id' => $context->tenant->id]);
             $settings->fill($settingsUpdates);
-            $settings->metadata = array_merge($settings->metadata ?? [], $metadataUpdates);
+            $mergedMetadata = array_merge($settings->metadata ?? [], $metadataUpdates);
+
+            if (isset($metadataUpdates['lead_required_fields'])) {
+                $mapped = $this->mapLeadRequiredFields($metadataUpdates['lead_required_fields']);
+                if ($mapped !== []) {
+                    $progressive = is_array($mergedMetadata['progressive_qualification'] ?? null)
+                        ? $mergedMetadata['progressive_qualification']
+                        : [];
+                    $progressive['required_fields'] = $mapped;
+                    $progressive['contact_ready_fields'] = $mapped;
+                    foreach (['location', 'interested_entity', 'email', 'preferred_contact_time', 'start_timeline'] as $field) {
+                        if (in_array($field, $mapped, true)) {
+                            $progressive[$field.'_required'] = true;
+                        }
+                    }
+                    $mergedMetadata['progressive_qualification'] = $progressive;
+                }
+            }
+
+            $settings->metadata = $mergedMetadata;
             $settings->save();
         }
 
         TenantWidgetSettings::query()->firstOrCreate(['tenant_id' => $context->tenant->id]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function mapLeadRequiredFields(mixed $raw): array
+    {
+        if (is_array($raw)) {
+            $parts = $raw;
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $parts = preg_split('/[|,]+/', $raw) ?: [];
+        } else {
+            return [];
+        }
+
+        $map = [
+            'name' => 'full_name',
+            'full_name' => 'full_name',
+            'fullname' => 'full_name',
+            'mobile' => 'mobile',
+            'phone' => 'mobile',
+            'city' => 'location',
+            'location' => 'location',
+            'course' => 'interested_entity',
+            'interested_entity' => 'interested_entity',
+            'programme' => 'interested_entity',
+            'email' => 'email',
+            'preferred_contact_time' => 'preferred_contact_time',
+            'start_timeline' => 'start_timeline',
+        ];
+
+        $out = [];
+        foreach ($parts as $part) {
+            $key = strtolower(trim((string) $part));
+            if ($key === '' || ! isset($map[$key])) {
+                continue;
+            }
+            $out[] = $map[$key];
+        }
+
+        return array_values(array_unique($out));
     }
 }

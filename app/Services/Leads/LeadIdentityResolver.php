@@ -48,7 +48,7 @@ class LeadIdentityResolver
         return $email;
     }
 
-    public function findByMobile(Tenant $tenant, ?string $mobile): ?Lead
+    public function findByMobile(Tenant $tenant, ?string $mobile, ?int $tenantSiteId = null): ?Lead
     {
         $normalized = $this->normalizeMobile($mobile);
 
@@ -56,15 +56,31 @@ class LeadIdentityResolver
             return null;
         }
 
-        return Lead::withoutGlobalScopes()
+        $matches = Lead::withoutGlobalScopes()
             ->where('tenant_id', $tenant->id)
             ->whereNull('deleted_at')
             ->whereNotNull('mobile')
             ->get()
-            ->first(fn (Lead $lead) => $this->normalizeMobile($lead->mobile) === $normalized);
+            ->filter(fn (Lead $lead) => $this->normalizeMobile($lead->mobile) === $normalized)
+            ->values();
+
+        if ($matches->isEmpty()) {
+            return null;
+        }
+
+        if ($tenantSiteId !== null) {
+            $sameSite = $matches->first(
+                fn (Lead $lead) => $lead->tenant_site_id === null
+                    || (int) $lead->tenant_site_id === (int) $tenantSiteId,
+            );
+
+            return $sameSite;
+        }
+
+        return $matches->first();
     }
 
-    public function findByEmail(Tenant $tenant, ?string $email): ?Lead
+    public function findByEmail(Tenant $tenant, ?string $email, ?int $tenantSiteId = null): ?Lead
     {
         $normalized = $this->normalizeEmail($email);
 
@@ -72,12 +88,28 @@ class LeadIdentityResolver
             return null;
         }
 
-        return Lead::withoutGlobalScopes()
+        $matches = Lead::withoutGlobalScopes()
             ->where('tenant_id', $tenant->id)
             ->whereNull('deleted_at')
             ->whereNotNull('email')
             ->get()
-            ->first(fn (Lead $lead) => $this->normalizeEmail($lead->email) === $normalized);
+            ->filter(fn (Lead $lead) => $this->normalizeEmail($lead->email) === $normalized)
+            ->values();
+
+        if ($matches->isEmpty()) {
+            return null;
+        }
+
+        if ($tenantSiteId !== null) {
+            $sameSite = $matches->first(
+                fn (Lead $lead) => $lead->tenant_site_id === null
+                    || (int) $lead->tenant_site_id === (int) $tenantSiteId,
+            );
+
+            return $sameSite;
+        }
+
+        return $matches->first();
     }
 
     public function resolve(
@@ -86,13 +118,14 @@ class LeadIdentityResolver
         ?string $email = null,
         ?Conversation $conversation = null,
     ): ?Lead {
-        $mobileLead = $this->findByMobile($tenant, $mobile);
+        $siteId = $conversation?->tenant_site_id;
+        $mobileLead = $this->findByMobile($tenant, $mobile, $siteId !== null ? (int) $siteId : null);
 
         if ($mobileLead !== null) {
             return $mobileLead;
         }
 
-        $emailLead = $this->findByEmail($tenant, $email);
+        $emailLead = $this->findByEmail($tenant, $email, $siteId !== null ? (int) $siteId : null);
 
         if ($emailLead !== null) {
             return $emailLead;
@@ -139,21 +172,26 @@ class LeadIdentityResolver
 
         if (blank($target->location)
             && filled($source->location)
-            && $source->location !== 'Nearby area') {
+            && $source->location !== 'Nearby area'
+            && $this->sameSiteOrUnscoped($target, $source)) {
             $updates['location'] = $source->location;
         }
 
-        if (blank($target->state) && filled($source->state)) {
+        if (blank($target->state) && filled($source->state) && $this->sameSiteOrUnscoped($target, $source)) {
             $updates['state'] = $source->state;
         }
 
-        if (blank($metadata['city_state'] ?? null) && filled($sourceMetadata['city_state'] ?? null)) {
+        if (blank($metadata['city_state'] ?? null)
+            && filled($sourceMetadata['city_state'] ?? null)
+            && $this->sameSiteOrUnscoped($target, $source)) {
             $metadata['city_state'] = $sourceMetadata['city_state'];
         }
 
-        foreach (['location_source', 'location_consented', 'geo_latitude', 'geo_longitude'] as $key) {
-            if (blank($metadata[$key] ?? null) && filled($sourceMetadata[$key] ?? null)) {
-                $metadata[$key] = $sourceMetadata[$key];
+        if ($this->sameSiteOrUnscoped($target, $source)) {
+            foreach (['location_source', 'location_provenance', 'location_consented', 'geo_latitude', 'geo_longitude'] as $key) {
+                if (blank($metadata[$key] ?? null) && filled($sourceMetadata[$key] ?? null)) {
+                    $metadata[$key] = $sourceMetadata[$key];
+                }
             }
         }
 
@@ -164,5 +202,17 @@ class LeadIdentityResolver
         $target->fill($updates);
         $target->metadata = $metadata;
         $target->save();
+    }
+
+    private function sameSiteOrUnscoped(Lead $target, Lead $source): bool
+    {
+        $targetSite = $target->tenant_site_id ?? null;
+        $sourceSite = $source->tenant_site_id ?? null;
+
+        if ($targetSite === null || $sourceSite === null) {
+            return true;
+        }
+
+        return (int) $targetSite === (int) $sourceSite;
     }
 }

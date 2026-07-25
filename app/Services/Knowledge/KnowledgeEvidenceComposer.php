@@ -95,6 +95,143 @@ class KnowledgeEvidenceComposer
     }
 
     /**
+     * Compose a book/product purchase or price answer from verified store links and knowledge.
+     * Never invents a book price; never returns course fees.
+     *
+     * @param  array<string, mixed>|null  $storeLink
+     * @param  list<array<string, mixed>>  $bookKnowledge
+     */
+    public function composeBookAnswer(
+        string $intent,
+        string $entityLabel,
+        ?array $storeLink,
+        array $bookKnowledge,
+        string $languageStyle,
+    ): string {
+        $roman = $languageStyle === 'roman_hindi';
+        $entityLabel = trim($entityLabel) !== '' ? trim($entityLabel) : ($roman ? 'is programme' : 'this programme');
+        $ctaLabel = trim((string) ($storeLink['cta_label'] ?? ''));
+        $url = trim((string) ($storeLink['url'] ?? ''));
+        $title = trim((string) ($storeLink['title'] ?? 'handbook'));
+
+        if ($ctaLabel === '' && $title !== '') {
+            $ctaLabel = str_starts_with(mb_strtolower($title), 'buy ') ? $title : 'Buy '.$title;
+        }
+        if ($ctaLabel === '') {
+            $ctaLabel = $roman ? 'CMS ED Handbook dekhein' : 'View '.$entityLabel.' Book';
+        }
+
+        $verifiedPrice = $this->extractVerifiedBookPrice($bookKnowledge);
+        $knowledgeExcerpt = $this->firstBookKnowledgeExcerpt($bookKnowledge);
+
+        if ($intent === 'book_price') {
+            if ($verifiedPrice !== null) {
+                $line = $roman
+                    ? $entityLabel.' handbook / essential drugs book ki price '.$verifiedPrice.' hai'
+                    : 'The '.$entityLabel.' handbook / essential drugs book costs '.$verifiedPrice;
+                if ($url !== '') {
+                    $line .= $roman
+                        ? '. Aap yahan se order kar sakte hain: ['.$ctaLabel.']('.$url.')'
+                        : '. You can order it here: ['.$ctaLabel.']('.$url.')';
+                } else {
+                    $line .= '.';
+                }
+
+                return $line;
+            }
+
+            if ($url !== '') {
+                return $roman
+                    ? $entityLabel.' book ki verified price abhi published nahi hai. Aap yahan se check / order kar sakte hain: ['.$ctaLabel.']('.$url.')'
+                    : 'I do not have a verified published price for the '.$entityLabel.' book. You can check and order it here: ['.$ctaLabel.']('.$url.')';
+            }
+
+            if ($knowledgeExcerpt !== null) {
+                return $knowledgeExcerpt;
+            }
+
+            return $roman
+                ? $entityLabel.' book ki verified price abhi available nahi hai. Course fee is sawal ka jawab nahi hai.'
+                : 'A verified price for the '.$entityLabel.' book is not available yet. Course fees are not the answer to this question.';
+        }
+
+        // book_purchase (and default product intent)
+        if ($url !== '') {
+            $line = $roman
+                ? $entityLabel.' handbook aap IRME online store se kharid sakte hain: ['.$ctaLabel.']('.$url.')'
+                : 'You can buy the '.$entityLabel.' handbook from the official online store: ['.$ctaLabel.']('.$url.')';
+            if ($verifiedPrice !== null) {
+                $line .= $roman
+                    ? ' Verified price: '.$verifiedPrice.'.'
+                    : ' Verified price: '.$verifiedPrice.'.';
+            }
+
+            return $line;
+        }
+
+        if ($knowledgeExcerpt !== null) {
+            return $knowledgeExcerpt;
+        }
+
+        return $roman
+            ? $entityLabel.' book ke liye verified purchase link abhi available nahi hai.'
+            : 'A verified purchase link for the '.$entityLabel.' book is not available yet.';
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $bookKnowledge
+     */
+    private function extractVerifiedBookPrice(array $bookKnowledge): ?string
+    {
+        foreach ($bookKnowledge as $hit) {
+            $text = trim(((string) ($hit['title'] ?? '')).' '.((string) ($hit['excerpt'] ?? $hit['body'] ?? '')));
+            if ($text === '') {
+                continue;
+            }
+            if (! preg_match('/\b(book|handbook|manual|essential drugs)\b/iu', $text)) {
+                continue;
+            }
+            if (preg_match('/\b(?:INR|Rs\.?|₹)\s*([0-9]{2,6}(?:,[0-9]{3})*)\b/iu', $text, $match)) {
+                $amount = str_replace(',', '', $match[1]);
+                // Reject course-fee scale amounts that commonly appear in fee FAQs.
+                if ((int) $amount >= 5000) {
+                    continue;
+                }
+
+                return 'INR '.number_format((int) $amount);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $bookKnowledge
+     */
+    private function firstBookKnowledgeExcerpt(array $bookKnowledge): ?string
+    {
+        foreach ($bookKnowledge as $hit) {
+            $excerpt = trim((string) ($hit['excerpt'] ?? $hit['body'] ?? ''));
+            $title = trim((string) ($hit['title'] ?? ''));
+            $blob = mb_strtolower($title.' '.$excerpt);
+            if ($excerpt === '') {
+                continue;
+            }
+            if (! preg_match('/\b(book|handbook|manual|shop|store|buy|order)\b/u', $blob)) {
+                continue;
+            }
+            // Prefer not to surface course-fee FAQ bodies as book answers.
+            if (preg_match('/\b(21500|70,?000|21,?500)\b/u', $blob) && ! preg_match('/\b(book|handbook)\b/u', $blob)) {
+                continue;
+            }
+
+            return $excerpt;
+        }
+
+        return null;
+    }
+
+    /**
      * @param  array<string, string>  $foundByIntent  intent => short evidence excerpt
      * @param  list<string>  $missingIntents
      */

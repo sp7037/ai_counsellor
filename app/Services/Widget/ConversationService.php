@@ -26,6 +26,8 @@ use App\Services\Widget\BrowserLocationResolver;
 use App\Services\Conversations\ConversationMessageService;
 use App\Services\Knowledge\ConversationKnowledgeContextService;
 use App\Services\Knowledge\KnowledgeEvidenceComposer;
+use App\Services\Knowledge\QueryUnderstandingService;
+use App\Services\Knowledge\StructuredDocumentResolver;
 use App\Services\Knowledge\StructuredFeeResolver;
 use App\Services\Leads\ChatLeadExtractionService;
 use App\Services\Leads\LeadMetadataUpdateService;
@@ -44,6 +46,8 @@ class ConversationService
         private readonly ConversationKnowledgeContextService $knowledgeContext,
         private readonly KnowledgeEvidenceComposer $evidenceComposer,
         private readonly StructuredFeeResolver $structuredFees,
+        private readonly StructuredDocumentResolver $structuredDocuments,
+        private readonly QueryUnderstandingService $queryUnderstanding,
         private readonly AiIdempotencyCoordinator $idempotency,
         private readonly ConversationMessageService $conversationMessages,
         private readonly WidgetEntitlementService $widgetEntitlements,
@@ -283,14 +287,36 @@ class ConversationService
         $contactThreshold = (int) config('knowledge.fallback.contact_after_failures', 2);
 
         $structuredFeeResolution = null;
-        if (in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null) {
+        $structuredFeeSkipReason = null;
+        $structuredDocumentResolution = null;
+        if ($this->queryUnderstanding->hasCourseFeeIntent($understanding->intents)
+            && $understanding->resolvedEntity !== null) {
             $structuredFeeResolution = $this->structuredFees->resolveForUnderstanding(
                 $session->tenant,
                 $understanding,
                 $session->tenant_site_id,
             );
+        } elseif ($this->queryUnderstanding->hasBookProductIntent($understanding->intents)) {
+            $structuredFeeSkipReason = 'book_product_intent_override';
+        } elseif (! in_array('fee', $understanding->intents, true)) {
+            $structuredFeeSkipReason = 'no_fee_intent';
+        } elseif ($understanding->resolvedEntity === null) {
+            $structuredFeeSkipReason = 'no_resolved_entity';
         }
+
+        if ($this->queryUnderstanding->hasBookProductIntent($understanding->intents)
+            && $understanding->resolvedEntity !== null) {
+            $structuredDocumentResolution = $this->structuredDocuments->resolveForUnderstanding(
+                $session->tenant,
+                $understanding,
+                $session->tenant_site_id,
+            );
+        }
+
         $hasStructuredFeeAnswer = is_array($structuredFeeResolution) && ($structuredFeeResolution['fees'] ?? []) !== [];
+        $hasStructuredBookAnswer = is_array($structuredDocumentResolution)
+            && (($structuredDocumentResolution['store_link'] ?? null) !== null
+                || ($structuredDocumentResolution['documents'] ?? []) !== []);
 
         $qualification = $this->progressiveQualification->processTurn(
             $session->tenant,
@@ -299,7 +325,7 @@ class ConversationService
             $resolved['visitor_message'],
             $understanding,
             [
-                'knowledge_answered' => $knowledge !== [] || $hasStructuredFeeAnswer,
+                'knowledge_answered' => $knowledge !== [] || $hasStructuredFeeAnswer || $hasStructuredBookAnswer,
                 'human_request' => false,
             ],
         );
@@ -336,6 +362,11 @@ class ConversationService
             $reserved,
             $qualification,
             $structuredFeeResolution,
+            $structuredDocumentResolution,
+            $structuredFeeSkipReason,
+            $counsellingAssessment,
+            $contactCaptureAssessment,
+            $context,
         );
 
         if ($deterministic !== null) {
@@ -448,6 +479,27 @@ class ConversationService
             }
 
             if ($contactCapturedThisMessage) {
+                $stillCapturing = ($qualification['active'] ?? false)
+                    && filled($qualification['next_question'] ?? null);
+
+                if ($stillCapturing) {
+                    $content = 'Thanks, I have noted your details.';
+                    $content = $this->progressiveQualification->applyToAssistantReply(
+                        $content,
+                        'knowledge_answer',
+                        $qualification,
+                        $qualification['lead'] ?? $conversation->lead,
+                    );
+
+                    return Message::query()->create([
+                        'tenant_id' => $session->tenant_id,
+                        'conversation_id' => $conversation->id,
+                        'role' => MessageRole::Assistant->value,
+                        'body' => $content,
+                        'metadata' => ['type' => 'contact_capture_continue'],
+                    ]);
+                }
+
                 return Message::query()->create([
                     'tenant_id' => $session->tenant_id,
                     'conversation_id' => $conversation->id,
@@ -682,6 +734,7 @@ class ConversationService
             'metadata' => array_filter([
                 'city_state' => $cityState,
                 'location_source' => 'browser_geolocation',
+                'location_provenance' => 'browser_geolocation',
                 'location_consented' => true,
                 'geo_latitude' => $latitude,
                 'geo_longitude' => $longitude,
@@ -784,6 +837,11 @@ class ConversationService
         bool $reserved,
         array $qualification = [],
         ?array $structuredFeeResolution = null,
+        ?array $structuredDocumentResolution = null,
+        ?string $structuredFeeSkipReason = null,
+        array $counsellingAssessment = [],
+        array $contactCaptureAssessment = [],
+        array $context = [],
     ): ?array {
         $style = $understanding->languageStyle;
 
@@ -800,11 +858,70 @@ class ConversationService
                 $knowledge,
                 true,
                 $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
+            );
+        }
+
+        // Book / product intent takes precedence over structured course fees.
+        if ($this->queryUnderstanding->hasBookProductIntent($understanding->intents)
+            && $understanding->resolvedEntity !== null) {
+            $bookIntent = in_array('book_price', $understanding->intents, true) ? 'book_price' : 'book_purchase';
+            $documentResolution = $structuredDocumentResolution ?? $this->structuredDocuments->resolveForUnderstanding(
+                $session->tenant,
+                $understanding,
+                $session->tenant_site_id,
+            );
+            $bookKnowledge = array_values(array_filter(
+                array_merge(
+                    $byIntent['book_purchase'] ?? [],
+                    $byIntent['book_price'] ?? [],
+                    $knowledge,
+                ),
+                static function (array $hit): bool {
+                    $blob = mb_strtolower(
+                        trim(((string) ($hit['title'] ?? '')).' '.((string) ($hit['excerpt'] ?? ''))),
+                    );
+
+                    return (bool) preg_match('/\b(book|handbook|manual|shop|store|buy|order|essential drugs)\b/u', $blob);
+                },
+            ));
+
+            $storeLink = $documentResolution['store_link'] ?? null;
+            $entityLabel = $documentResolution['course']?->short_name
+                ?: $documentResolution['course']?->name
+                ?: $understanding->resolvedEntity;
+
+            $replyBody = $this->evidenceComposer->composeBookAnswer(
+                $bookIntent,
+                (string) $entityLabel,
+                is_array($storeLink) ? $storeLink : null,
+                $bookKnowledge,
+                $style,
+            );
+
+            return $this->finishDeterministicReply(
+                $session,
+                $conversation,
+                $visitorMessage,
+                $subscription,
+                $reserved,
+                $replyBody,
+                'knowledge_answer',
+                $understanding,
+                $knowledge !== [] ? $knowledge : $bookKnowledge,
+                false,
+                $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
             );
         }
 
         // Structured published fees for the explicitly resolved course (no cross-course fallback).
-        if (in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null) {
+        if ($this->queryUnderstanding->hasCourseFeeIntent($understanding->intents)
+            && $understanding->resolvedEntity !== null) {
             $feeResolution = $structuredFeeResolution ?? $this->structuredFees->resolveForUnderstanding(
                 $session->tenant,
                 $understanding,
@@ -834,8 +951,13 @@ class ConversationService
                     $knowledge,
                     false,
                     $qualification,
+                    $counsellingAssessment,
+                    $contactCaptureAssessment,
+                    $context,
                 );
             }
+        } elseif ($structuredFeeSkipReason !== null) {
+            // Skip reason retained for debugger / callers; structured fees must not run.
         }
 
         // Unknown short course abbreviations / hinglish interest ("Mujhe xyz krna h") —
@@ -856,6 +978,9 @@ class ConversationService
                 $knowledge,
                 true,
                 $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
             );
         }
 
@@ -885,6 +1010,9 @@ class ConversationService
                 $knowledge,
                 true,
                 $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
             );
         }
 
@@ -946,6 +1074,9 @@ class ConversationService
                 $knowledge,
                 $knowledge === [] && ! $locationMentionsCity,
                 $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
             );
         }
 
@@ -975,6 +1106,9 @@ class ConversationService
                 $knowledge,
                 false,
                 $qualification,
+                $counsellingAssessment,
+                $contactCaptureAssessment,
+                $context,
             );
         }
 
@@ -1001,6 +1135,9 @@ class ConversationService
         array $knowledge,
         bool $countAsFailure,
         array $qualification = [],
+        array $counsellingAssessment = [],
+        array $contactCaptureAssessment = [],
+        array $context = [],
     ): array {
         if ($subscription !== null && $reserved) {
             $this->usage->releaseReservation($session->tenant, UsageMetric::AiRuns, $subscription);
@@ -1055,12 +1192,23 @@ class ConversationService
 
         $handoff = $this->handoffPromotion->evaluate($conversation->fresh(), (string) $visitorMessage->body, $reply, $knowledge);
 
+        $chipAssessment = $contactCaptureAssessment;
+        if (($qualification['active'] ?? false) && ($qualification['next_field'] ?? null)) {
+            $chipAssessment = [
+                'active' => true,
+                'next_field' => $qualification['next_field'],
+                'next_question' => $qualification['next_question'] ?? null,
+            ];
+        }
+
+        $freshContext = $context !== [] ? $context : $this->contextBuilder->build($conversation->fresh()->loadMissing('lead'));
+
         return [
             'visitor_message' => $visitorMessage,
             'reply' => $reply,
             'mode' => $conversation->fresh()->mode->value,
             'handoff_prominent' => $handoff['prominent'],
-            'show_location_chip' => false,
+            'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $chipAssessment, $freshContext),
         ];
     }
 
