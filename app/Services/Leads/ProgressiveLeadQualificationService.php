@@ -30,6 +30,7 @@ class ProgressiveLeadQualificationService
         private readonly LeadMetadataUpdateService $metadataUpdate,
         private readonly LeadCreationService $creation,
         private readonly ConversationKnowledgeContextService $knowledgeContext,
+        private readonly VisitorProfileResolutionService $visitorProfile,
     ) {}
 
     public function isEnabled(?Tenant $tenant = null): bool
@@ -92,7 +93,13 @@ class ProgressiveLeadQualificationService
             $this->recordInvalidAttempt($lead, 'mobile', $visitorMessageModel);
         }
 
-        $known = $this->knownFields($lead);
+        $profile = $this->visitorProfile->resolve($tenant, $conversation, $lead, $extracted, [
+            'handoff_eligible' => (bool) ($options['handoff_eligible'] ?? false),
+            'restored_session' => (bool) ($options['restored_session'] ?? false),
+            'conversation_restarted' => (bool) ($options['conversation_restarted'] ?? false),
+        ]);
+
+        $known = $profile['known_fields'];
         $missing = $this->missingFields($tenant, $known);
         $activated = $this->shouldActivate(
             $tenant,
@@ -128,9 +135,18 @@ class ProgressiveLeadQualificationService
             $nextQuestion = $this->invalidMobileQuestion($style);
         }
 
-        if ($lead !== null && $this->isContactReady($tenant, $this->knownFields($lead))) {
+        if ($lead !== null && $this->isContactReady($tenant, $known)) {
             $this->markContactReady($lead);
             $lead = $lead->fresh() ?? $lead;
+        }
+
+        // Never ask for a field the resolved profile already has.
+        if ($nextField !== null && in_array($nextField, $known, true)) {
+            $missing = $this->missingFields($tenant, $known);
+            $nextField = $this->selectNextField($tenant, $lead, $conversation, $missing);
+            $nextQuestion = $nextField !== null
+                ? $this->questionForField($nextField, $understanding?->languageStyle ?? $this->inferLanguageStyle($visitorMessage))
+                : null;
         }
 
         return [
@@ -141,15 +157,25 @@ class ProgressiveLeadQualificationService
             'lead' => $lead,
             'extracted' => $extracted,
             'rejected' => $rejected,
-            'known_fields' => $this->knownFields($lead),
-            'missing_fields' => $this->missingFields($tenant, $this->knownFields($lead)),
-            'contact_ready' => $lead !== null && $this->isContactReady($tenant, $this->knownFields($lead)),
+            'known_fields' => $known,
+            'missing_fields' => $this->missingFields($tenant, $known),
+            'contact_ready' => $lead !== null && $this->isContactReady($tenant, $known),
             'invalid_mobile' => $invalidMobile,
-            'location_already_present' => in_array('location', $this->knownFields($lead), true),
-            'location_source' => $this->locationSource($lead),
-            'lead_complete' => $lead !== null
-                && $this->missingFields($tenant, $this->knownFields($lead)) === []
-                && $this->isContactReady($tenant, $this->knownFields($lead)),
+            'location_already_present' => in_array('location', $known, true),
+            'location_source' => $profile['location_source'],
+            'lead_complete' => $profile['lead_complete'] && $this->missingFields($tenant, $known) === [],
+            'resolved_visitor_name' => $profile['full_name'],
+            'name_source' => $profile['full_name_source'],
+            'resolved_mobile' => $profile['mobile'],
+            'mobile_source' => $profile['mobile_source'],
+            'resolved_city' => $profile['location'],
+            'city_source' => $profile['location_source'],
+            'next_missing_required_field' => $profile['next_missing_required_field'],
+            'handoff_eligible' => $profile['handoff_eligible'],
+            'handoff_requested' => $profile['handoff_requested'],
+            'restored_session' => $profile['restored_session'],
+            'conversation_restarted' => $profile['conversation_restarted'],
+            'visitor_profile' => $profile,
         ];
     }
 
@@ -170,6 +196,18 @@ class ProgressiveLeadQualificationService
         $field = $assessment['next_field'] ?? null;
 
         if ($question === '' || $field === null) {
+            return $replyBody;
+        }
+
+        // Hard guard: never re-ask a confirmed profile field (e.g. name already known).
+        $known = is_array($assessment['known_fields'] ?? null)
+            ? $assessment['known_fields']
+            : $this->knownFields($lead);
+        if (in_array((string) $field, $known, true)) {
+            return $replyBody;
+        }
+
+        if ($field === 'full_name' && filled($assessment['resolved_visitor_name'] ?? null)) {
             return $replyBody;
         }
 
@@ -361,11 +399,18 @@ class ProgressiveLeadQualificationService
         $extracted = [];
         $rejected = [];
 
-        $name = $this->nameGuard->extractFromMessage($message);
+        $lead = $conversation->lead;
+        $nameMissing = $lead === null || $this->nameGuard->isWeakLeadName($lead->full_name);
+        $nameWasAsked = $this->fieldWasAsked($lead, 'full_name');
+        $allowBareName = $nameMissing || $nameWasAsked;
+
+        $name = $this->nameGuard->extractFromMessage($message, $allowBareName);
         if ($name !== null) {
             $extracted['full_name'] = $name;
             $extracted['metadata']['field_provenance']['full_name'] = $this->provenance(
-                'deterministic_explicit',
+                $allowBareName && $this->nameGuard->extractBareNameOnlyReply($message) === $name
+                    ? 'deterministic_bare_name_reply'
+                    : 'deterministic_explicit',
                 0.92,
                 'visitor_declared',
             );
@@ -625,6 +670,12 @@ class ProgressiveLeadQualificationService
             return [];
         }
 
+        // Keep internal helpers consistent with VisitorProfileResolutionService.
+        $tenant = $lead->tenant ?? Tenant::query()->find($lead->tenant_id);
+        if ($tenant instanceof Tenant) {
+            return $this->visitorProfile->resolve($tenant, $lead->conversation, $lead)['known_fields'];
+        }
+
         $known = [];
         $meta = is_array($lead->metadata) ? $lead->metadata : [];
 
@@ -638,7 +689,6 @@ class ProgressiveLeadQualificationService
             $known[] = 'email';
         }
         if (filled($lead->location) || filled($meta['city_state'] ?? null)) {
-            // Only count as known residence when provenance is residence-grade or explicit.
             $prov = (string) ($meta['location_provenance'] ?? '');
             if (in_array($prov, ['visitor_declared_residence', 'browser_geolocation', ''], true)
                 || filled($lead->location)) {
@@ -658,6 +708,17 @@ class ProgressiveLeadQualificationService
         }
 
         return array_values(array_unique($known));
+    }
+
+    private function fieldWasAsked(?Lead $lead, string $field): bool
+    {
+        if ($lead === null) {
+            return false;
+        }
+        $pq = $this->qualificationMeta($lead);
+        $asked = is_array($pq['asked'][$field] ?? null) ? $pq['asked'][$field] : [];
+
+        return ((int) ($asked['ask_count'] ?? 0)) > 0;
     }
 
     /**
@@ -1087,6 +1148,18 @@ class ProgressiveLeadQualificationService
             'location_already_present' => false,
             'location_source' => null,
             'lead_complete' => false,
+            'resolved_visitor_name' => null,
+            'name_source' => null,
+            'resolved_mobile' => null,
+            'mobile_source' => null,
+            'resolved_city' => null,
+            'city_source' => null,
+            'next_missing_required_field' => null,
+            'handoff_eligible' => false,
+            'handoff_requested' => false,
+            'restored_session' => false,
+            'conversation_restarted' => false,
+            'visitor_profile' => null,
         ];
     }
 }

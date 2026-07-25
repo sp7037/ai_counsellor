@@ -4,32 +4,48 @@ namespace App\Services\AI;
 
 use App\Enums\Conversations\MessageRole;
 use App\Models\Conversation;
+use App\Services\Leads\LeadNameGuard;
+use App\Services\Leads\VisitorProfileResolutionService;
 use Illuminate\Support\Str;
 
 class ConversationContextBuilder
 {
+    public function __construct(
+        private readonly LeadNameGuard $nameGuard,
+        private readonly VisitorProfileResolutionService $visitorProfile,
+    ) {}
+
     /**
      * @return array<string, mixed>
      */
     public function build(Conversation $conversation): array
     {
-        $conversation->loadMissing('lead');
+        $conversation->loadMissing(['lead', 'tenant']);
 
         $lead = $conversation->lead;
         $metadata = is_array($lead?->metadata) ? $lead->metadata : [];
+        $tenant = $conversation->tenant;
+
+        $profile = $tenant !== null
+            ? $this->visitorProfile->resolve($tenant, $conversation, $lead)
+            : null;
+
+        $visitorName = $profile['full_name']
+            ?? $this->visitorName($lead?->full_name);
 
         return [
-            'visitor_name' => $this->visitorName($lead?->full_name),
-            'mobile' => $lead?->mobile,
+            'visitor_name' => $visitorName,
+            'mobile' => $profile['mobile'] ?? $lead?->mobile,
             'email' => $lead?->email,
-            'location' => $lead?->location ?? ($metadata['city_state'] ?? null),
+            'location' => $profile['location']
+                ?? ($lead?->location ?? ($metadata['city_state'] ?? null)),
             'city_state' => $metadata['city_state']
                 ?? $this->formatCityState($lead?->location, $lead?->state)
                 ?? (isset($metadata['geo_latitude'], $metadata['geo_longitude']) ? 'Shared via browser location' : null),
             'lead_reference' => $lead?->public_reference,
             'lead_stage' => $lead?->stage?->label(),
-            'service_interest' => $lead?->service_interest,
-            'programme_interest' => $lead?->programme_interest,
+            'service_interest' => $profile['interested_entity'] ?? $lead?->service_interest,
+            'programme_interest' => $profile['interested_entity'] ?? $lead?->programme_interest,
             'country' => $lead?->country ?? ($metadata['preferred_country'] ?? null),
             'budget' => $metadata['budget'] ?? null,
             'neet_status' => $metadata['neet_status'] ?? null,
@@ -37,6 +53,10 @@ class ConversationContextBuilder
             'counselling_asked_fields' => $metadata['counselling_asked_fields'] ?? [],
             'message_summary' => $this->recentMessageSummary($conversation),
             'metadata' => $metadata,
+            'visitor_profile' => $profile,
+            'name_source' => $profile['full_name_source'] ?? null,
+            'mobile_source' => $profile['mobile_source'] ?? null,
+            'city_source' => $profile['location_source'] ?? null,
         ];
     }
 
@@ -103,14 +123,11 @@ class ConversationContextBuilder
 
     private function visitorName(?string $name): ?string
     {
-        $name = trim((string) $name);
-        $lower = strtolower($name);
-
-        if ($name === '' || in_array($lower, ['unknown', 'visitor'], true)) {
+        if ($this->nameGuard->isWeakLeadName($name)) {
             return null;
         }
 
-        return $name;
+        return trim((string) $name);
     }
 
     private function recentMessageSummary(Conversation $conversation): string

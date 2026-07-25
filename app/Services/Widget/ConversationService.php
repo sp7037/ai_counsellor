@@ -153,7 +153,42 @@ class ConversationService
         );
 
         if ($conversationalResponse !== null) {
-            $reply = DB::transaction(function () use ($session, $conversation, $resolved, $conversationalResponse): Message {
+            $conversation->refresh()->loadMissing('lead');
+            $existingLead = $conversation->lead;
+            $pqMeta = is_array($existingLead?->metadata['progressive_qualification'] ?? null)
+                ? $existingLead->metadata['progressive_qualification']
+                : [];
+            $hasActiveCapture = $existingLead !== null && ! empty($pqMeta['activated']);
+
+            $qualification = [];
+            $resumeCapture = false;
+
+            if ($hasActiveCapture) {
+                $qualification = $this->progressiveQualification->processTurn(
+                    $session->tenant,
+                    $conversation->fresh(),
+                    $body,
+                    $resolved['visitor_message'],
+                    null,
+                    ['knowledge_answered' => false],
+                );
+
+                $resumeCapture = ($qualification['active'] ?? false)
+                    && filled($qualification['next_question'] ?? null)
+                    && in_array($conversationalResponse['intent'], ['acknowledgement', 'greeting', 'help'], true);
+            }
+
+            $replyBody = (string) $conversationalResponse['reply'];
+            if ($resumeCapture) {
+                $replyBody = $this->progressiveQualification->applyToAssistantReply(
+                    $replyBody,
+                    'knowledge_answer',
+                    $qualification,
+                    $qualification['lead'] ?? $conversation->lead,
+                );
+            }
+
+            $reply = DB::transaction(function () use ($session, $conversation, $resolved, $conversationalResponse, $replyBody): Message {
                 $conversation->update([
                     'last_message_at' => now(),
                     'last_visitor_message_at' => now(),
@@ -164,7 +199,7 @@ class ConversationService
                     'conversation_id' => $conversation->id,
                     'role' => MessageRole::Assistant->value,
                     'sender_display_name' => $conversationalResponse['sender_name'],
-                    'body' => $conversationalResponse['reply'],
+                    'body' => $replyBody,
                     'metadata' => [
                         'type' => 'conversational_intent',
                         'intent' => $conversationalResponse['intent'],
@@ -173,12 +208,41 @@ class ConversationService
                 ]);
             });
 
+            if ($resumeCapture) {
+                $this->progressiveQualification->markAskedIfEmitted(
+                    $qualification['lead'] ?? $conversation->fresh()->lead,
+                    $qualification['next_field'] ?? null,
+                    $qualification['next_question'] ?? null,
+                    (string) $reply->body,
+                    $reply,
+                );
+
+                $context = $this->contextBuilder->build($conversation->fresh()->loadMissing('lead'));
+                $contactCaptureAssessment = [
+                    'active' => (bool) ($qualification['active'] ?? false),
+                    'next_field' => $qualification['next_field'] ?? null,
+                    'next_question' => $qualification['next_question'] ?? null,
+                ];
+
+                return $this->widgetTurnPayload(
+                    $resolved['visitor_message'],
+                    $reply,
+                    $conversation->fresh()->mode->value,
+                    ['prominent' => false, 'reason' => null],
+                    $this->shouldOfferLocationChip(['active' => false], $contactCaptureAssessment, $context),
+                    $qualification,
+                );
+            }
+
             return [
                 'visitor_message' => $resolved['visitor_message'],
                 'reply' => $reply,
                 'mode' => $conversation->fresh()->mode->value,
                 'handoff_prominent' => false,
+                'handoff_eligible' => false,
+                'handoff_requested' => false,
                 'show_location_chip' => false,
+                'visitor_profile' => null,
             ];
         }
 
@@ -594,12 +658,54 @@ class ConversationService
             $knowledge,
         );
 
+        return $this->widgetTurnPayload(
+            $resolved['visitor_message'],
+            $reply,
+            $conversation->fresh()->mode->value,
+            $handoff,
+            $this->shouldOfferLocationChip($counsellingAssessment, $contactCaptureAssessment, $context),
+            $qualification,
+        );
+    }
+
+    /**
+     * @param  array{prominent: bool, reason: ?string}  $handoff
+     * @param  array<string, mixed>  $qualification
+     * @return array<string, mixed>
+     */
+    private function widgetTurnPayload(
+        Message $visitorMessage,
+        ?Message $reply,
+        string $mode,
+        array $handoff,
+        bool $showLocationChip,
+        array $qualification = [],
+    ): array {
+        $handoffRequested = in_array($mode, ['handoff_requested', 'human'], true)
+            || (bool) ($qualification['handoff_requested'] ?? false);
+
         return [
-            'visitor_message' => $resolved['visitor_message'],
+            'visitor_message' => $visitorMessage,
             'reply' => $reply,
-            'mode' => $conversation->fresh()->mode->value,
-            'handoff_prominent' => $handoff['prominent'],
-            'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $contactCaptureAssessment, $context),
+            'mode' => $mode,
+            'handoff_prominent' => (bool) ($handoff['prominent'] ?? false),
+            'handoff_eligible' => ((bool) ($handoff['prominent'] ?? false)) || $handoffRequested,
+            'handoff_requested' => $handoffRequested,
+            'show_location_chip' => $showLocationChip,
+            'visitor_profile' => [
+                'resolved_visitor_name' => $qualification['resolved_visitor_name'] ?? null,
+                'name_source' => $qualification['name_source'] ?? null,
+                'resolved_mobile' => $qualification['resolved_mobile'] ?? null,
+                'mobile_source' => $qualification['mobile_source'] ?? null,
+                'resolved_city' => $qualification['resolved_city'] ?? null,
+                'city_source' => $qualification['city_source'] ?? null,
+                'next_missing_required_field' => $qualification['next_missing_required_field']
+                    ?? $qualification['next_field']
+                    ?? null,
+                'lead_complete' => (bool) ($qualification['lead_complete'] ?? false),
+                'handoff_eligible' => ((bool) ($handoff['prominent'] ?? false)) || $handoffRequested,
+                'handoff_requested' => $handoffRequested,
+            ],
         ];
     }
 
@@ -1203,13 +1309,14 @@ class ConversationService
 
         $freshContext = $context !== [] ? $context : $this->contextBuilder->build($conversation->fresh()->loadMissing('lead'));
 
-        return [
-            'visitor_message' => $visitorMessage,
-            'reply' => $reply,
-            'mode' => $conversation->fresh()->mode->value,
-            'handoff_prominent' => $handoff['prominent'],
-            'show_location_chip' => $this->shouldOfferLocationChip($counsellingAssessment, $chipAssessment, $freshContext),
-        ];
+        return $this->widgetTurnPayload(
+            $visitorMessage,
+            $reply,
+            $conversation->fresh()->mode->value,
+            $handoff,
+            $this->shouldOfferLocationChip($counsellingAssessment, $chipAssessment, $freshContext),
+            $qualification,
+        );
     }
 
     /**

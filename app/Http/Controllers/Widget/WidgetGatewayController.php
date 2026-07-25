@@ -121,6 +121,17 @@ class WidgetGatewayController extends Controller
             'offline_form_enabled' => $settings->offline_form_enabled,
             'messages' => $this->conversationService->listMessages($session->conversation),
             'configuration' => $publicConfig,
+            'handoff_requested' => in_array(
+                $session->conversation->mode?->value,
+                ['handoff_requested', 'human'],
+                true,
+            ),
+            'handoff_eligible' => in_array(
+                $session->conversation->mode?->value,
+                ['handoff_requested', 'human'],
+                true,
+            ),
+            'restored_session' => true,
         ]);
     }
 
@@ -183,7 +194,10 @@ class WidgetGatewayController extends Controller
             'mode' => $result['mode'] ?? $session->conversation->mode?->value ?? 'ai',
             'session_expires_at' => $session->expires_at->toIso8601String(),
             'handoff_prominent' => (bool) ($result['handoff_prominent'] ?? false),
+            'handoff_eligible' => (bool) ($result['handoff_eligible'] ?? $result['handoff_prominent'] ?? false),
+            'handoff_requested' => (bool) ($result['handoff_requested'] ?? false),
             'show_location_chip' => (bool) ($result['show_location_chip'] ?? false),
+            'visitor_profile' => $result['visitor_profile'] ?? null,
         ]);
     }
 

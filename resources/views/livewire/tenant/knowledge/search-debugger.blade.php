@@ -111,6 +111,16 @@ new #[Layout('components.layouts.tenant-knowledge')] class extends Component {
                 <div><dt class="text-xs text-zinc-500">Location already present</dt><dd>{{ ! empty($result['location_already_present']) ? 'yes' : 'no' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Location source</dt><dd>{{ $result['location_source'] ?: '—' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">Lead complete</dt><dd>{{ ! empty($result['lead_complete']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Resolved visitor name</dt><dd>{{ $result['resolved_visitor_name'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Name source</dt><dd>{{ $result['name_source'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Resolved mobile</dt><dd>{{ $result['resolved_mobile'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Mobile source</dt><dd>{{ $result['mobile_source'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Resolved city</dt><dd>{{ $result['resolved_city'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">City source</dt><dd>{{ $result['city_source'] ?: '—' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Handoff eligible</dt><dd>{{ ! empty($result['handoff_eligible']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Handoff requested</dt><dd>{{ ! empty($result['handoff_requested']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Restored session</dt><dd>{{ ! empty($result['restored_session']) ? 'yes' : 'no' }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">Conversation restarted</dt><dd>{{ ! empty($result['conversation_restarted']) ? 'yes' : 'no' }}</dd></div>
                 <div><dt class="text-xs text-zinc-500">DB writes detected</dt><dd>{{ empty($result['database_writes_detected']) ? 'none' : 'unexpected' }}</dd></div>
             </dl>
 

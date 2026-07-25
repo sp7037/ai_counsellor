@@ -121,6 +121,7 @@ class AiPromptBuilder
             'Never end with an incomplete sentence, dangling comma, or unfinished list.',
             'Avoid long country lists unless the visitor explicitly asks for countries.',
             'Do not repeat information already collected. Do not push human counsellor contact unless the visitor asks or the issue is high-risk.',
+            'Only address the visitor by name when Name is present in visitor context. Never invent a name from free text alone, and never ask for the name again when Name is already present.',
             'Do not repeat the same fee amounts, eligibility facts, or document lists in both the opening sentence and bullet lines — state each fact once.',
             'Only ask a follow-up "Would you like..." question when published knowledge references above contain the answer to that offer.',
             'Use plain text only. Format replies as: one short opening sentence answering the question directly, then up to '.$maxBullets.' lines each starting with • (bullet character), then one follow-up question on its own final line separated by a line break.',

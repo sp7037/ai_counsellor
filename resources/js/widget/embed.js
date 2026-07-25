@@ -1696,6 +1696,10 @@
                 const data = await api('/config');
                 state.config = data.configuration || state.config;
                 state.mode = data.mode || state.mode;
+                state.handoffRequested = Boolean(data.handoff_requested)
+                    || state.mode === 'handoff_requested'
+                    || state.mode === 'human';
+                state.handoffProminent = Boolean(data.handoff_eligible) || state.handoffRequested;
                 if (Array.isArray(data.messages) && data.messages.length > 0) {
                     state.messages = data.messages;
                     state.visitorMessageCount = data.messages.filter((m) => m.role === 'visitor').length;
@@ -1832,6 +1836,14 @@
 
             if (typeof data.handoff_prominent === 'boolean') {
                 state.handoffProminent = data.handoff_prominent;
+            }
+            if (typeof data.handoff_requested === 'boolean') {
+                state.handoffRequested = data.handoff_requested;
+            } else if (data.mode === 'handoff_requested' || data.mode === 'human') {
+                state.handoffRequested = true;
+            }
+            if (typeof data.handoff_eligible === 'boolean' && data.handoff_eligible && !state.handoffRequested) {
+                state.handoffProminent = true;
             }
 
             if (detectHandoffIntent(body)) {

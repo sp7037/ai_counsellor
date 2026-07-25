@@ -19,7 +19,7 @@ class LeadNameGuard
         'unknown', 'visitor', 'open to suggestions', 'targeting',
     ];
 
-    public function extractFromMessage(string $message): ?string
+    public function extractFromMessage(string $message, bool $allowBareNameReply = false): ?string
     {
         $message = trim($message);
 
@@ -57,7 +57,46 @@ class LeadNameGuard
             return $this->normalizeCandidate($matches[1]);
         }
 
+        // Leading personal name before a comma/question (e.g. "Salauddin, CMS ED fee?").
+        if (preg_match('/^([\p{L}][\p{L}\s\'.-]{1,40}?)\s*[,:-]\s+.+/u', $message, $matches)) {
+            $leading = $this->normalizeCandidate($matches[1]);
+            if ($leading !== null) {
+                return $leading;
+            }
+        }
+
+        if ($allowBareNameReply) {
+            return $this->extractBareNameOnlyReply($message);
+        }
+
         return null;
+    }
+
+    /**
+     * Capture short name-only replies when the active capture field is full_name
+     * (documented P4C behaviour), e.g. "Salauddin" or "Rahul Sharma".
+     */
+    public function extractBareNameOnlyReply(string $message): ?string
+    {
+        $message = trim($message);
+        if ($message === '') {
+            return null;
+        }
+
+        // Reject messages that look like questions or multi-clause answers.
+        if (preg_match('/[?؟]/u', $message)) {
+            return null;
+        }
+        if (preg_match('/\b(?:fee|fees|cost|price|course|admission|mobile|phone|email|city|buy|book|handbook)\b/iu', $message)) {
+            return null;
+        }
+
+        $words = preg_split('/\s+/u', $message) ?: [];
+        if (count($words) < 1 || count($words) > 3) {
+            return null;
+        }
+
+        return $this->normalizeCandidate($message);
     }
 
     public function normalizeCandidate(string $name): ?string
