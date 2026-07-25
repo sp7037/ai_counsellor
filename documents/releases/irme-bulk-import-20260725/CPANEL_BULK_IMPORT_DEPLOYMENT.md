@@ -5,7 +5,7 @@
 **PHP:** `/opt/cpanel/ea-php83/root/usr/bin/php`  
 **Domain:** `https://ai.srworlds.in`  
 **Application package:** `ai-counsellor-irme-bulk-import-20260725.zip`  
-**Application ZIP SHA-256:** `b4a11e80d6b5b3f472a84cfbe0bfa4cc9f238062188c62fb2f3ed829bd721a5b`  
+**Application ZIP SHA-256:** `60B41185728995B2E4FAEF2FE7787595D76961A3AD3CF95E8907B0E88D85B335`  
 **Data bundle:** `IRME_production_import_bundle.zip`  
 **Data bundle SHA-256:** `fe8f401129901c728391124805504e24fd8c554dde9b18952096f33a904142b8`  
 **Tenant:** `IRME001` · **Site:** `IRME-MAIN`  
