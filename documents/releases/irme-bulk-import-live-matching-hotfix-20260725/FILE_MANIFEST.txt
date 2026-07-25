@@ -1,0 +1,27 @@
+# IRME bulk import live-matching hotfix runtime file manifest
+# Paths relative to application root
+# Generated: 2026-07-25
+# Release: irme-bulk-import-live-matching-hotfix-20260725
+# Branch: cursor/irme-bulk-live-matching-hotfix
+# Commit: 43552d9bb52c50df359cee1cec704ff961dd1311
+MODIFY	app/Console/Commands/TenantBulkImportCommand.php
+MODIFY	app/Services/BulkImport/BulkImportOrchestrator.php
+MODIFY	app/Services/BulkImport/Importers/CourseAvailabilityImporter.php
+MODIFY	app/Services/BulkImport/Importers/FeeImporter.php
+MODIFY	app/Services/BulkImport/Importers/InstitutionImporter.php
+MODIFY	app/Services/BulkImport/Importers/SiteImporter.php
+MODIFY	app/Services/BulkImport/RowNormalizer.php
+MODIFY	app/Services/BulkImport/TenantSiteResolver.php
+MODIFY	tests/Feature/BulkImport/InstitutionMatchingTest.php
+MODIFY	tests/Feature/BulkImport/LegacyFeeBackfillTest.php
+MODIFY	tests/Feature/BulkImport/MalformedAliasDetectionTest.php
+MODIFY	tests/Feature/BulkImport/ProductionLikeLiveMatchingTest.php
+MODIFY	tests/Feature/BulkImport/SiteDomainMatchingTest.php
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/CPANEL_BULK_IMPORT_DEPLOYMENT.md
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/FILE_MANIFEST.txt
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/MIGRATION_MANIFEST.txt
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/ROLLBACK.md
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/RELEASE_NOTES.md
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/CHECKSUMS.txt
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/IRME_production_import_bundle.zip
+ADD	documents/releases/irme-bulk-import-live-matching-hotfix-20260725/ai-counsellor-irme-bulk-import-live-matching-hotfix-20260725.zip

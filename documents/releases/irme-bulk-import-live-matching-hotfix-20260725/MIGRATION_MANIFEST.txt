@@ -1,0 +1,7 @@
+# No new migrations in this hotfix.
+# Existing bulk-import migrations may already be applied on production:
+2026_07_25_100001_add_bulk_import_support_columns.php
+2026_07_25_100002_create_tenant_bulk_import_batches_table.php
+
+# Action: do NOT re-run migrate if irme_live_migrate_complete.flag already exists
+# and migrate:status shows both as Ran.
