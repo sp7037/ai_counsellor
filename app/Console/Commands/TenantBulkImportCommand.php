@@ -44,8 +44,20 @@ class TenantBulkImportCommand extends Command
             }
         }
 
-        if ($ensureTenant && ! app()->environment('local')) {
-            $this->error('--ensure-tenant is allowed only when APP_ENV=local.');
+        if ($ensureTenant && ! app()->environment(['local', 'testing'])) {
+            $this->error('--ensure-tenant is allowed only when APP_ENV=local or testing.');
+
+            return self::INVALID;
+        }
+
+        if ($tenant === null || $tenant === '') {
+            $this->error('--tenant is required.');
+
+            return self::INVALID;
+        }
+
+        if ($site === null || $site === '') {
+            $this->error('--site is required.');
 
             return self::INVALID;
         }
@@ -70,6 +82,7 @@ class TenantBulkImportCommand extends Command
 
         $summary = $result['report']['summary'];
         $tenantModel = $result['tenant'];
+        $resolution = $summary['resolution'] ?? [];
 
         $this->table(
             ['Metric', 'Count'],
@@ -78,14 +91,20 @@ class TenantBulkImportCommand extends Command
                 ['Updated', $summary['updated']],
                 ['Skipped', $summary['skipped']],
                 ['Errors', $summary['errors']],
+                ['Conflicts', $summary['conflicts'] ?? 0],
                 ['Blocked publish', $summary['blocked_publish']],
             ],
         );
 
-        $this->line('Tenant: '.$tenantModel->name.' ('.$tenantModel->uuid.')');
+        $this->line('Tenant: '.($resolution['tenant']['tenant_display_name'] ?? $tenantModel->name)
+            .' code='.($resolution['tenant']['tenant_code'] ?? $tenantModel->external_code ?? 'n/a')
+            .' matched_existing='.(($resolution['tenant']['matched_existing_tenant'] ?? false) ? 'yes' : 'no'));
 
         if ($result['site'] ?? null) {
-            $this->line('Site: '.$result['site']->name);
+            $this->line('Site: '.($resolution['site']['site_name'] ?? $result['site']->name)
+                .' code='.($resolution['site']['site_code'] ?? $site)
+                .' domain='.($resolution['site']['site_domain'] ?? $result['site']->primary_domain ?? 'n/a')
+                .' matched_existing='.(($resolution['site']['matched_existing_site'] ?? false) ? 'yes' : 'no'));
         }
 
         $this->line('JSON report: '.$result['report']['json']);

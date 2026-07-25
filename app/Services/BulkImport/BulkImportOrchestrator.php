@@ -32,6 +32,7 @@ class BulkImportOrchestrator
         private readonly PublicationGuard $publicationGuard,
         private readonly RowNormalizer $rowNormalizer,
         private readonly ImportAuditLogger $auditLogger,
+        private readonly LegacyMalformedAliasDetector $malformedAliasDetector,
         SiteImporter $siteImporter,
         InstitutionImporter $institutionImporter,
         LocationImporter $locationImporter,
@@ -77,12 +78,21 @@ class BulkImportOrchestrator
             $tenantConfig = $tenantConfigRows[0] ?? [];
             $siteRows = $this->safeRead($bundle['extract_path'], 'sites.csv');
 
-            $tenant = $this->tenantSiteResolver->resolveTenant(
+            $tenantBundle = $this->tenantSiteResolver->resolveTenantWithMeta(
                 $options->tenantIdentifier,
                 $tenantConfig,
                 $options->ensureTenant,
                 $options->dryRun,
             );
+            $tenant = $tenantBundle['tenant'];
+
+            if ($options->tenantIdentifier === null || trim((string) $options->tenantIdentifier) === '') {
+                throw new RuntimeException('--tenant is required.');
+            }
+
+            if ($options->siteCode === null || trim((string) $options->siteCode) === '') {
+                throw new RuntimeException('--site is required.');
+            }
 
             $tenantContext = app(TenantContext::class);
             $tenantContext->setFromWidgetGateway($tenant);
@@ -111,7 +121,13 @@ class BulkImportOrchestrator
                 $this->runImporter($this->importerForFile('sites.csv'), $siteRows, $context);
             }
 
-            $context->site = $this->resolveContextSite($tenant, $options, $siteRows, $context);
+            $siteResolution = $this->resolveContextSiteMeta($tenant, $options, $siteRows, $context);
+            $context->site = $siteResolution['site'];
+
+            $report->setResolution([
+                'tenant' => $tenantBundle['resolution'],
+                'site' => $siteResolution['resolution'],
+            ]);
 
             $runner = function () use ($bundle, $context): void {
                 foreach ($this->importers as $importer) {
@@ -123,6 +139,8 @@ class BulkImportOrchestrator
                     $this->schemaValidator->validate($importer->fileName(), $rows);
                     $this->runImporter($importer, $rows, $context);
                 }
+
+                $this->reportMalformedAliases($context);
             };
 
             if ($options->dryRun) {
@@ -242,27 +260,76 @@ class BulkImportOrchestrator
 
     /**
      * @param  list<array<string, string|null>>  $siteRows
+     * @return array{site: \App\Models\TenantSite, resolution: array<string, mixed>}
      */
-    private function resolveContextSite(
+    private function resolveContextSiteMeta(
         \App\Models\Tenant $tenant,
         BulkImportOptions $options,
         array $siteRows,
         ImportContext $context,
-    ): \App\Models\TenantSite {
-        try {
-            return $this->tenantSiteResolver->resolveSite($tenant, $options->siteCode, $siteRows);
-        } catch (RuntimeException) {
-            $preferredCode = $options->siteCode ?? ($siteRows[0]['site_code'] ?? null);
+    ): array {
+        $siteCode = (string) $options->siteCode;
+        $existing = $this->tenantSiteResolver->tryResolveSite($tenant, $siteCode, $siteRows);
 
-            if ($preferredCode !== null && isset($context->sitesByCode[$preferredCode])) {
-                return $context->sitesByCode[$preferredCode];
-            }
+        if ($existing !== null) {
+            return [
+                'site' => $existing,
+                'resolution' => [
+                    'matched_existing_site' => true,
+                    'matched_by' => $siteCode,
+                    'site_name' => $existing->name,
+                    'site_code' => is_array($existing->metadata) ? ($existing->metadata['site_code'] ?? $siteCode) : $siteCode,
+                    'site_domain' => $existing->primary_domain,
+                    'site_uuid' => $existing->uuid,
+                    'site_status' => $existing->status,
+                ],
+            ];
+        }
 
-            if ($context->sitesByCode !== []) {
-                return reset($context->sitesByCode);
-            }
+        if (isset($context->sitesByCode[$siteCode])) {
+            $site = $context->sitesByCode[$siteCode];
 
-            return $context->site;
+            return [
+                'site' => $site,
+                'resolution' => [
+                    'matched_existing_site' => (bool) $site->exists,
+                    'matched_by' => $siteCode,
+                    'site_name' => $site->name,
+                    'site_code' => $siteCode,
+                    'site_domain' => $site->primary_domain,
+                    'site_uuid' => $site->uuid,
+                    'site_status' => $site->status,
+                    'created_from_bundle' => ! $site->exists || $options->dryRun,
+                ],
+            ];
+        }
+
+        throw new RuntimeException(
+            'Site "'.$siteCode.'" was not found for the resolved tenant and was not created from sites.csv.',
+        );
+    }
+
+    private function reportMalformedAliases(ImportContext $context): void
+    {
+        $findings = $this->malformedAliasDetector->detect(
+            $context->tenant,
+            $context->site?->exists ? $context->site : null,
+            [
+                'CMS ED', 'CMSED', 'CMS-ED', 'CMS course', 'Primary Health Care',
+                'Primary Health Care CMS ED', 'Community Medical Service and Essential Drugs',
+                'CMS ki fee', 'CMS ED fee', 'CMS ED fees', 'CMSED fee', 'CMSED fees',
+            ],
+        );
+
+        foreach ($findings as $finding) {
+            $context->report->recordLegacyWarning('knowledge_aliases', 'legacy_malformed_combined_alias', [
+                'tenant' => $finding['tenant_name'],
+                'site' => $finding['site_name'],
+                'record_id' => $finding['record_id'],
+                'uuid' => $finding['uuid'],
+                'alias_preview' => $finding['alias_preview'],
+                'recommended_action' => $finding['recommended_action'],
+            ]);
         }
     }
 }

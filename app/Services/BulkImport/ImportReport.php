@@ -17,14 +17,27 @@ class ImportReport
 
     public int $blockedPublish = 0;
 
+    public int $conflicts = 0;
+
     /** @var list<array<string, mixed>> */
     private array $entries = [];
+
+    /** @var array<string, mixed> */
+    private array $resolution = [];
 
     public function __construct(
         private readonly bool $dryRun,
         private readonly string $bundlePath,
         private readonly ?string $tenantIdentifier,
     ) {}
+
+    /**
+     * @param  array<string, mixed>  $resolution
+     */
+    public function setResolution(array $resolution): void
+    {
+        $this->resolution = $resolution;
+    }
 
     public function recordInsert(string $file, int $row, string $entity, ?string $key = null): void
     {
@@ -86,6 +99,33 @@ class ImportReport
         ];
     }
 
+    public function recordConflict(string $file, int $row, string $message, ?string $key = null): void
+    {
+        $this->conflicts++;
+        $this->errors++;
+        $this->entries[] = [
+            'action' => 'conflict',
+            'file' => $file,
+            'row' => $row,
+            'message' => $message,
+            'key' => $key,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $details
+     */
+    public function recordLegacyWarning(string $file, string $reason, array $details = []): void
+    {
+        $this->entries[] = [
+            'action' => 'legacy_warning',
+            'file' => $file,
+            'row' => 0,
+            'reason' => $reason,
+            'details' => $details,
+        ];
+    }
+
     /**
      * @return array{json: string, csv: string, summary: array<string, mixed>}
      */
@@ -102,7 +142,9 @@ class ImportReport
             'updated' => $this->updated,
             'skipped' => $this->skipped,
             'errors' => $this->errors,
+            'conflicts' => $this->conflicts,
             'blocked_publish' => $this->blockedPublish,
+            'resolution' => $this->resolution,
             'generated_at' => now()->toIso8601String(),
             'entries' => $this->entries,
         ];

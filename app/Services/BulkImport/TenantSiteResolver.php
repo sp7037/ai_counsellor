@@ -18,6 +18,81 @@ class TenantSiteResolver
 
     /**
      * @param  array<string, string|null>  $tenantConfigRow
+     * @return array{tenant: Tenant, resolution: array<string, mixed>}
+     */
+    public function resolveTenantWithMeta(
+        ?string $tenantOption,
+        array $tenantConfigRow,
+        bool $ensureTenant,
+        bool $dryRun = false,
+    ): array {
+        if ($ensureTenant && ! app()->environment('local', 'testing')) {
+            throw new RuntimeException('--ensure-tenant is allowed only when APP_ENV=local or testing.');
+        }
+
+        if ($tenantOption === null || trim($tenantOption) === '') {
+            throw new RuntimeException('--tenant is required and must resolve to an existing tenant.');
+        }
+
+        $matches = $this->findTenantMatches($tenantOption);
+
+        if ($matches->count() > 1) {
+            throw new RuntimeException(
+                'Ambiguous tenant match for "'.$tenantOption.'". Refusing to import.',
+            );
+        }
+
+        if ($matches->count() === 1) {
+            $tenant = $matches->first();
+
+            return [
+                'tenant' => $tenant,
+                'resolution' => $this->tenantResolutionPayload($tenant, true, $tenantOption),
+            ];
+        }
+
+        // Fall back to tenant_config.csv identifiers only for matching, never for blind create.
+        foreach (array_filter([
+            $tenantConfigRow['tenant_code'] ?? null,
+            $tenantConfigRow['tenant_name'] ?? null,
+        ]) as $candidate) {
+            if (strcasecmp((string) $candidate, (string) $tenantOption) === 0) {
+                continue;
+            }
+
+            $configMatches = $this->findTenantMatches((string) $candidate);
+            if ($configMatches->count() === 1) {
+                $tenant = $configMatches->first();
+
+                return [
+                    'tenant' => $tenant,
+                    'resolution' => $this->tenantResolutionPayload($tenant, true, (string) $candidate),
+                ];
+            }
+            if ($configMatches->count() > 1) {
+                throw new RuntimeException('Ambiguous tenant match via tenant_config.csv. Refusing to import.');
+            }
+        }
+
+        if ($ensureTenant && app()->environment('local', 'testing')) {
+            $tenant = $this->createLocalTenant($tenantConfigRow, $tenantOption, $dryRun);
+
+            return [
+                'tenant' => $tenant,
+                'resolution' => array_merge(
+                    $this->tenantResolutionPayload($tenant, false, $tenantOption),
+                    ['created_local' => ! $dryRun, 'dry_run_virtual' => $dryRun],
+                ),
+            ];
+        }
+
+        throw new RuntimeException(
+            'Unable to match tenant "'.$tenantOption.'". Production imports must not create tenants.',
+        );
+    }
+
+    /**
+     * @param  array<string, string|null>  $tenantConfigRow
      */
     public function resolveTenant(
         ?string $tenantOption,
@@ -25,27 +100,68 @@ class TenantSiteResolver
         bool $ensureTenant,
         bool $dryRun = false,
     ): Tenant {
-        $candidates = array_values(array_filter([
-            $tenantOption,
-            $tenantConfigRow['tenant_code'] ?? null,
-            $tenantConfigRow['tenant_name'] ?? null,
-        ]));
+        return $this->resolveTenantWithMeta($tenantOption, $tenantConfigRow, $ensureTenant, $dryRun)['tenant'];
+    }
 
-        foreach ($candidates as $candidate) {
-            $tenant = $this->findTenant($candidate);
-
-            if ($tenant !== null) {
-                return $tenant;
-            }
+    /**
+     * @param  list<array<string, string|null>>  $siteRows
+     * @return array{site: TenantSite, resolution: array<string, mixed>}
+     */
+    public function resolveSiteWithMeta(Tenant $tenant, ?string $siteOption, array $siteRows): array
+    {
+        if ($siteOption === null || trim($siteOption) === '') {
+            throw new RuntimeException('--site is required and must resolve to an existing tenant site.');
         }
 
-        if ($ensureTenant && app()->environment('local')) {
-            return $this->createLocalTenant($tenantConfigRow, $tenantOption, $dryRun);
+        $matches = $this->findSiteMatches($tenant, $siteOption);
+
+        if ($matches->count() > 1) {
+            throw new RuntimeException('Ambiguous site match for "'.$siteOption.'" within tenant. Refusing to import.');
         }
 
+        if ($matches->count() === 1) {
+            $site = $matches->first();
+            $this->assertSiteBelongsToTenant($tenant, $site);
+
+            return [
+                'site' => $site,
+                'resolution' => $this->siteResolutionPayload($site, $siteOption, true),
+            ];
+        }
+
+        // Allow site creation via sites.csv importer when site not yet present —
+        // but production dry-run/commit with --site must fail if site cannot be resolved
+        // unless sites.csv will create it in the same run. For strict production readiness,
+        // missing site is an error when not found after sites import.
         throw new RuntimeException(
-            'Unable to match tenant. Provide --tenant or include tenant_config.csv, or use --ensure-tenant in local.',
+            'Site "'.$siteOption.'" was not found for the resolved tenant. Refusing to import.',
         );
+    }
+
+    /**
+     * Soft resolve used before sites.csv import (may return null).
+     *
+     * @param  list<array<string, string|null>>  $siteRows
+     */
+    public function tryResolveSite(Tenant $tenant, ?string $siteOption, array $siteRows): ?TenantSite
+    {
+        if ($siteOption === null || trim($siteOption) === '') {
+            return null;
+        }
+
+        $matches = $this->findSiteMatches($tenant, $siteOption);
+        if ($matches->count() === 1) {
+            $site = $matches->first();
+            $this->assertSiteBelongsToTenant($tenant, $site);
+
+            return $site;
+        }
+
+        if ($matches->count() > 1) {
+            throw new RuntimeException('Ambiguous site match for "'.$siteOption.'" within tenant. Refusing to import.');
+        }
+
+        return null;
     }
 
     /**
@@ -53,52 +169,22 @@ class TenantSiteResolver
      */
     public function resolveSite(Tenant $tenant, ?string $siteOption, array $siteRows): TenantSite
     {
-        if ($siteOption !== null && $siteOption !== '') {
-            $site = $this->findSiteByCode($tenant, $siteOption);
-
-            if ($site !== null) {
-                return $site;
-            }
+        $existing = $this->tryResolveSite($tenant, $siteOption, $siteRows);
+        if ($existing !== null) {
+            return $existing;
         }
 
+        // Fallback for local first-time import when sites.csv creates the site in-run.
         foreach ($siteRows as $row) {
-            if ($this->isDefaultSiteRow($row)) {
-                $site = $this->findSiteByCode($tenant, $row['site_code'] ?? null);
-
-                if ($site !== null) {
-                    return $site;
-                }
+            $code = $this->normalizer->normalizeScalar($row['site_code'] ?? null);
+            if ($code !== null && $siteOption !== null && strcasecmp($code, $siteOption) === 0) {
+                throw new RuntimeException(
+                    'Site "'.$siteOption.'" does not exist yet. Import sites.csv first or create the site, then re-run.',
+                );
             }
         }
 
-        if ($siteRows !== []) {
-            $firstCode = $this->normalizer->normalizeScalar($siteRows[0]['site_code'] ?? null);
-
-            if ($firstCode !== null) {
-                $site = $this->findSiteByCode($tenant, $firstCode);
-
-                if ($site !== null) {
-                    return $site;
-                }
-            }
-        }
-
-        $default = TenantSite::query()
-            ->where('tenant_id', $tenant->id)
-            ->where('is_default', true)
-            ->first();
-
-        if ($default !== null) {
-            return $default;
-        }
-
-        $any = TenantSite::query()->where('tenant_id', $tenant->id)->first();
-
-        if ($any !== null) {
-            return $any;
-        }
-
-        throw new RuntimeException('No tenant site available. Import sites.csv first or provide --site.');
+        throw new RuntimeException('Site "'.($siteOption ?? '').'" was not found for the resolved tenant.');
     }
 
     /**
@@ -106,7 +192,7 @@ class TenantSiteResolver
      */
     public function applyTenantConfig(Tenant $tenant, array $tenantConfigRow, bool $dryRun): void
     {
-        if ($tenantConfigRow === []) {
+        if ($tenantConfigRow === [] || ! $tenant->exists || (int) $tenant->id === 0) {
             return;
         }
 
@@ -115,7 +201,14 @@ class TenantSiteResolver
         if (Schema::hasColumn('tenants', 'external_code')) {
             $externalCode = $this->normalizer->normalizeScalar($tenantConfigRow['tenant_code'] ?? null);
 
-            if ($externalCode !== null && $tenant->external_code !== $externalCode) {
+            // Reference-only: fill empty code when unique; never steal another tenant's code.
+            if ($externalCode !== null
+                && ($tenant->external_code === null || $tenant->external_code === '')
+                && ! Tenant::query()
+                    ->where('external_code', $externalCode)
+                    ->when($tenant->id, fn ($q) => $q->where('id', '!=', $tenant->id))
+                    ->exists()
+            ) {
                 $updates['external_code'] = $externalCode;
             }
         }
@@ -132,15 +225,6 @@ class TenantSiteResolver
             $tenant->update($updates);
         }
 
-        $settingsData = [
-            'display_name' => $tenantConfigRow['tenant_name'] ?? null,
-            'metadata' => array_filter([
-                'website' => $tenantConfigRow['website'] ?? null,
-                'whatsapp' => $tenantConfigRow['whatsapp'] ?? null,
-                'default_currency' => $tenantConfigRow['default_currency'] ?? null,
-            ]),
-        ];
-
         if ($dryRun) {
             return;
         }
@@ -152,9 +236,13 @@ class TenantSiteResolver
             $settings->tenant_id = $tenant->id;
         }
 
-        $metadata = array_merge($settings->metadata ?? [], $settingsData['metadata']);
+        $metadata = array_merge($settings->metadata ?? [], array_filter([
+            'website' => $tenantConfigRow['website'] ?? null,
+            'whatsapp' => $tenantConfigRow['whatsapp'] ?? null,
+            'default_currency' => $tenantConfigRow['default_currency'] ?? null,
+        ]));
         $settings->fill(array_filter([
-            'display_name' => $settingsData['display_name'],
+            'display_name' => $tenantConfigRow['tenant_name'] ?? $settings->display_name,
             'default_locale' => $tenantConfigRow['default_locale'] ?? $settings->default_locale,
         ]));
         $settings->metadata = $metadata;
@@ -163,50 +251,107 @@ class TenantSiteResolver
 
     public function findSiteByCode(Tenant $tenant, ?string $siteCode): ?TenantSite
     {
-        $siteCode = $this->normalizer->normalizeScalar($siteCode);
+        $matches = $this->findSiteMatches($tenant, (string) $siteCode);
 
-        if ($siteCode === null) {
-            return null;
-        }
-
-        return TenantSite::query()
-            ->where('tenant_id', $tenant->id)
-            ->where(function ($query) use ($siteCode): void {
-                $query->where('metadata->site_code', $siteCode);
-
-                if (Schema::hasColumn('tenant_sites', 'metadata')) {
-                    return;
-                }
-            })
-            ->first();
+        return $matches->count() === 1 ? $matches->first() : null;
     }
 
-    private function findTenant(string $identifier): ?Tenant
+    /**
+     * @return \Illuminate\Support\Collection<int, Tenant>
+     */
+    private function findTenantMatches(string $identifier): \Illuminate\Support\Collection
     {
         $identifier = trim($identifier);
-
         if ($identifier === '') {
-            return null;
+            return collect();
         }
 
-        $query = Tenant::query();
+        $matches = collect();
 
         if (Schema::hasColumn('tenants', 'external_code')) {
-            $match = (clone $query)->where('external_code', $identifier)->first();
-
-            if ($match !== null) {
-                return $match;
-            }
+            $matches = $matches->merge(
+                Tenant::query()->where('external_code', $identifier)->get()
+            );
         }
 
         if (Str::isUuid($identifier)) {
-            return (clone $query)->where('uuid', $identifier)->first();
+            $matches = $matches->merge(
+                Tenant::query()->where('uuid', $identifier)->get()
+            );
         }
 
-        return (clone $query)
-            ->where('slug', $identifier)
-            ->orWhere('name', $identifier)
-            ->first();
+        $matches = $matches->merge(
+            Tenant::query()->where('slug', $identifier)->get()
+        );
+
+        $matches = $matches->merge(
+            Tenant::query()->where('name', $identifier)->get()
+        );
+
+        return $matches->unique('id')->values();
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, TenantSite>
+     */
+    private function findSiteMatches(Tenant $tenant, string $siteCode): \Illuminate\Support\Collection
+    {
+        $siteCode = trim($siteCode);
+        if ($siteCode === '') {
+            return collect();
+        }
+
+        // Reject cross-tenant ownership: only search within tenant.
+        $query = TenantSite::query()->where('tenant_id', $tenant->id);
+
+        $byMeta = (clone $query)->where('metadata->site_code', $siteCode)->get();
+        $byName = (clone $query)->where('name', $siteCode)->get();
+        $byUuid = Str::isUuid($siteCode)
+            ? (clone $query)->where('uuid', $siteCode)->get()
+            : collect();
+
+        return $byMeta->merge($byName)->merge($byUuid)->unique('id')->values();
+    }
+
+    private function assertSiteBelongsToTenant(Tenant $tenant, TenantSite $site): void
+    {
+        if ((int) $site->tenant_id !== (int) $tenant->id) {
+            throw new RuntimeException('Resolved site belongs to another tenant. Refusing to import.');
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function tenantResolutionPayload(Tenant $tenant, bool $matchedExisting, string $matchedBy): array
+    {
+        return [
+            'matched_existing_tenant' => $matchedExisting,
+            'matched_by' => $matchedBy,
+            'tenant_display_name' => $tenant->name,
+            'tenant_code' => $tenant->external_code,
+            'tenant_slug' => $tenant->slug,
+            'tenant_uuid' => $tenant->uuid,
+            'tenant_status' => $tenant->status instanceof TenantStatus ? $tenant->status->value : (string) $tenant->status,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function siteResolutionPayload(TenantSite $site, string $matchedBy, bool $matchedExisting): array
+    {
+        $meta = is_array($site->metadata) ? $site->metadata : [];
+
+        return [
+            'matched_existing_site' => $matchedExisting,
+            'matched_by' => $matchedBy,
+            'site_name' => $site->name,
+            'site_code' => $meta['site_code'] ?? null,
+            'site_domain' => $site->primary_domain,
+            'site_uuid' => $site->uuid,
+            'site_status' => $site->status,
+        ];
     }
 
     /**
@@ -243,7 +388,6 @@ class TenantSiteResolver
             );
         }
 
-        // Dry-run must not persist; use a synthetic id so FK maps remain in-memory only.
         if ($dryRun) {
             $tenant->id = 0;
 
@@ -255,15 +399,5 @@ class TenantSiteResolver
         $tenant->save();
 
         return $tenant;
-    }
-
-    /**
-     * @param  array<string, string|null>  $row
-     */
-    private function isDefaultSiteRow(array $row): bool
-    {
-        $value = strtolower((string) ($row['default_site'] ?? ''));
-
-        return in_array($value, ['yes', 'true', '1', 'y'], true);
     }
 }

@@ -3,9 +3,11 @@
 namespace App\Services\BulkImport\Importers;
 
 use App\Enums\Knowledge\KnowledgeFeeType;
+use App\Enums\Knowledge\KnowledgePublishableStatus;
 use App\Models\KnowledgeFee;
 use App\Services\BulkImport\AbstractEntityImporter;
 use App\Services\BulkImport\ImportContext;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -63,27 +65,38 @@ class FeeImporter extends AbstractEntityImporter
 
             $feeType = $this->resolveFeeType($row['fee_type'] ?? null);
             $institution = $context->institutionByCode($row['institution_code'] ?? null);
+            $currency = strtoupper((string) ($row['currency'] ?? 'INR'));
             $label = $variantLabel;
-            $existing = $course->id !== null
-                ? $this->findExisting($context, $feeCode, $course->id, $variantLabel)
-                : null;
 
+            $match = $course->id !== null
+                ? $this->resolveExisting($context, $feeCode, (int) $course->id, $variantLabel, $amountMinor, $currency, $rowNumber)
+                : ['fee' => null, 'conflict' => false];
+
+            if ($match['conflict']) {
+                continue;
+            }
+
+            $existing = $match['fee'];
             $attributes = [
-                'label' => $label,
+                'label' => $existing?->label ?: $label,
                 'fee_type' => $feeType->value,
                 'amount_minor' => $amountMinor,
-                'currency' => strtoupper((string) ($row['currency'] ?? 'INR')),
+                'currency' => $currency,
                 'course_id' => $course->id,
-                'institution_id' => $institution?->id,
-                'notes' => $row['notes'] ?? null,
+                'institution_id' => $institution?->id ?? $existing?->institution_id,
+                'notes' => $row['notes'] ?? $existing?->notes,
                 'status' => $status->value,
-                'published_at' => $status === \App\Enums\Knowledge\KnowledgePublishableStatus::Published ? now() : null,
             ];
+
+            if ($status === KnowledgePublishableStatus::Published) {
+                $attributes['published_at'] = $existing?->published_at ?? now();
+            }
 
             if ($existing !== null) {
                 $context->report->recordUpdate($this->fileName(), $rowNumber, 'knowledge_fee', $feeCode ?? $variantLabel);
 
                 if ($this->shouldWrite($context)) {
+                    // Preserve original id and created_at; backfill codes/variants/course_id.
                     $existing->fill($attributes);
 
                     if (Schema::hasColumn('knowledge_fees', 'fee_code') && $feeCode !== null) {
@@ -132,30 +145,162 @@ class FeeImporter extends AbstractEntityImporter
         }
     }
 
-    private function findExisting(ImportContext $context, ?string $feeCode, int $courseId, string $variantLabel): ?KnowledgeFee
-    {
+    /**
+     * @return array{fee: ?KnowledgeFee, conflict: bool}
+     */
+    private function resolveExisting(
+        ImportContext $context,
+        ?string $feeCode,
+        int $courseId,
+        string $variantLabel,
+        int $amountMinor,
+        string $currency,
+        int $rowNumber,
+    ): array {
         if ($feeCode !== null && Schema::hasColumn('knowledge_fees', 'fee_code')) {
-            $match = KnowledgeFee::query()
+            $byCode = KnowledgeFee::query()
                 ->where('tenant_id', $context->tenant->id)
                 ->where('fee_code', $feeCode)
-                ->first();
+                ->get();
 
-            if ($match !== null) {
-                return $match;
+            if ($byCode->count() > 1) {
+                $context->report->recordConflict(
+                    $this->fileName(),
+                    $rowNumber,
+                    "Ambiguous fee_code match for {$feeCode}; no write.",
+                    $feeCode,
+                );
+
+                return ['fee' => null, 'conflict' => true];
+            }
+
+            if ($byCode->count() === 1) {
+                return ['fee' => $byCode->first(), 'conflict' => false];
             }
         }
 
-        $query = KnowledgeFee::query()
+        $byCourseVariant = KnowledgeFee::query()
             ->where('tenant_id', $context->tenant->id)
             ->where('course_id', $courseId);
 
         if (Schema::hasColumn('knowledge_fees', 'variant_label')) {
-            $query->where('variant_label', $variantLabel);
+            $byCourseVariant->where(function ($query) use ($variantLabel): void {
+                $query->where('variant_label', $variantLabel)->orWhere('label', $variantLabel);
+            });
         } else {
-            $query->where('label', $variantLabel);
+            $byCourseVariant->where('label', $variantLabel);
         }
 
-        return $query->first();
+        $linked = $byCourseVariant->get();
+        if ($linked->count() === 1) {
+            return ['fee' => $linked->first(), 'conflict' => false];
+        }
+        if ($linked->count() > 1) {
+            $context->report->recordConflict(
+                $this->fileName(),
+                $rowNumber,
+                "Ambiguous linked fee match for {$variantLabel}; no write.",
+                $feeCode ?? $variantLabel,
+            );
+
+            return ['fee' => null, 'conflict' => true];
+        }
+
+        return $this->matchLegacyUnlinked(
+            $context,
+            $courseId,
+            $variantLabel,
+            $amountMinor,
+            $currency,
+            $rowNumber,
+            $feeCode,
+        );
+    }
+
+    /**
+     * Match production legacy fees that lack fee_code/course_id.
+     *
+     * @return array{fee: ?KnowledgeFee, conflict: bool}
+     */
+    private function matchLegacyUnlinked(
+        ImportContext $context,
+        int $courseId,
+        string $variantLabel,
+        int $amountMinor,
+        string $currency,
+        int $rowNumber,
+        ?string $feeCode,
+    ): array {
+        $candidates = KnowledgeFee::query()
+            ->where('tenant_id', $context->tenant->id)
+            ->where('amount_minor', $amountMinor)
+            ->where('currency', $currency)
+            ->where(function ($query) use ($courseId): void {
+                $query->whereNull('course_id')->orWhere('course_id', $courseId);
+            })
+            ->whereIn('status', [
+                KnowledgePublishableStatus::Published->value,
+                KnowledgePublishableStatus::Draft->value,
+            ])
+            ->get();
+
+        $normalizedVariant = $this->normalizeLabel($variantLabel);
+        $matched = $candidates->filter(function (KnowledgeFee $fee) use ($normalizedVariant, $variantLabel): bool {
+            $label = $this->normalizeLabel((string) $fee->label);
+            $existingVariant = Schema::hasColumn('knowledge_fees', 'variant_label')
+                ? $this->normalizeLabel((string) ($fee->variant_label ?? ''))
+                : '';
+
+            if ($existingVariant !== '' && $existingVariant === $normalizedVariant) {
+                return true;
+            }
+
+            if ($label === $normalizedVariant) {
+                return true;
+            }
+
+            // Legacy labels often embed the variant, e.g. "CMS ED – IRME Institute Direct Programme Total Fee"
+            return $normalizedVariant !== '' && str_contains($label, $normalizedVariant);
+        })->values();
+
+        if ($matched->count() === 1) {
+            return ['fee' => $matched->first(), 'conflict' => false];
+        }
+
+        if ($matched->count() > 1) {
+            $context->report->recordConflict(
+                $this->fileName(),
+                $rowNumber,
+                'Ambiguous legacy fee match (same amount/currency/label evidence); no write.',
+                $feeCode ?? $variantLabel,
+            );
+
+            return ['fee' => null, 'conflict' => true];
+        }
+
+        // Same amount, no label agreement → do not guess when multiple unlinked fees share the amount.
+        $sameAmountUnlinked = $candidates->filter(fn (KnowledgeFee $fee) => $fee->course_id === null)->values();
+        if ($sameAmountUnlinked->count() > 1) {
+            $context->report->recordConflict(
+                $this->fileName(),
+                $rowNumber,
+                'Ambiguous same-amount legacy fees without unique label match; no write.',
+                $feeCode ?? $variantLabel,
+            );
+
+            return ['fee' => null, 'conflict' => true];
+        }
+
+        return ['fee' => null, 'conflict' => false];
+    }
+
+    private function normalizeLabel(string $value): string
+    {
+        $value = mb_strtolower(trim($value));
+        $value = str_replace(['–', '—', '-', '_'], ' ', $value);
+        $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
+
+        return trim($value);
     }
 
     private function resolveFeeType(?string $value): KnowledgeFeeType
