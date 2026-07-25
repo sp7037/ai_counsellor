@@ -13,7 +13,7 @@ final class KnowledgeQueryUnderstanding
     /**
      * @param  list<string>  $meaningfulTokens
      * @param  list<string>  $intents
-     * @param  list<array{canonical: string, alias: string, knowledge_item_id: ?int, confidence: float}>  $entityCandidates
+     * @param  list<array{canonical: string, alias: string, knowledge_item_id: ?int, course_id: ?int, confidence: float}>  $entityCandidates
      */
     public function __construct(
         public readonly string $originalMessage,
@@ -29,6 +29,8 @@ final class KnowledgeQueryUnderstanding
         public readonly ?string $missingClarification,
         public readonly array $entityCandidates = [],
         public readonly float $entityConfidence = 0.0,
+        public readonly ?int $resolvedCourseId = null,
+        public readonly bool $entityResolvedFromMessage = false,
     ) {}
 
     public function isAmbiguous(): bool
@@ -61,6 +63,8 @@ final class KnowledgeQueryUnderstanding
             'intents' => $this->intents,
             'resolved_entity' => $this->resolvedEntity,
             'resolved_knowledge_item_id' => $this->resolvedKnowledgeItemId,
+            'resolved_course_id' => $this->resolvedCourseId,
+            'entity_resolved_from_message' => $this->entityResolvedFromMessage,
             'detected_location' => $this->detectedLocation,
             'is_contextual_follow_up' => $this->isContextualFollowUp,
             'ambiguity_status' => $this->ambiguityStatus,

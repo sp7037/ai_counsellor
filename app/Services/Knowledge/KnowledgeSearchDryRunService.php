@@ -18,6 +18,8 @@ class KnowledgeSearchDryRunService
         private readonly KnowledgeAliasResolver $aliasResolver,
         private readonly PublishedKnowledgeSearchService $search,
         private readonly CounsellorSettingsService $counsellorSettings,
+        private readonly StructuredFeeResolver $structuredFees,
+        private readonly KnowledgeEvidenceComposer $evidenceComposer,
     ) {}
 
     /**
@@ -64,6 +66,8 @@ class KnowledgeSearchDryRunService
                 missingClarification: 'course',
                 entityCandidates: $understanding->entityCandidates,
                 entityConfidence: 0.0,
+                resolvedCourseId: null,
+                entityResolvedFromMessage: false,
             );
         }
 
@@ -71,6 +75,11 @@ class KnowledgeSearchDryRunService
         $items = $bundle['items'];
         $byIntent = $bundle['by_intent'];
         $missing = $bundle['missing_intents'];
+        $understanding = $bundle['understanding'];
+
+        $structuredFees = in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null
+            ? $this->structuredFees->resolveForUnderstanding($tenant, $understanding, $siteId)
+            : ['course' => null, 'fees' => [], 'course_id' => null, 'source' => 'none'];
 
         $candidates = [];
         foreach ($items as $item) {
@@ -97,8 +106,18 @@ class KnowledgeSearchDryRunService
             );
         }
 
-        $responseType = $this->proposeResponseType($understanding, $aliasResult, $items, $missing);
-        $answerPreview = $this->previewAnswer($responseType, $items, $understanding, $tenant, $siteId);
+        $responseType = ($structuredFees['fees'] ?? []) !== []
+            ? 'knowledge_answer'
+            : $this->proposeResponseType($understanding, $aliasResult, $items, $missing);
+        $answerPreview = ($structuredFees['fees'] ?? []) !== []
+            ? $this->evidenceComposer->composeFeeAnswer(
+                (string) ($structuredFees['course']?->short_name
+                    ?: $structuredFees['course']?->name
+                    ?: $understanding->resolvedEntity),
+                $structuredFees['fees'],
+                $understanding->languageStyle,
+            )
+            : $this->previewAnswer($responseType, $items, $understanding, $tenant, $siteId);
 
         $site = $siteId !== null ? TenantSite::query()->where('tenant_id', $tenant->id)->where('id', $siteId)->first() : null;
         $settings = $this->counsellorSettings->effective($tenant, $site);
@@ -129,6 +148,15 @@ class KnowledgeSearchDryRunService
                 'hits' => $aliasResult['hits'],
             ],
             'resolved_entity' => $understanding->resolvedEntity,
+            'explicit_course' => $understanding->entityResolvedFromMessage,
+            'canonical_course' => $structuredFees['course']?->name ?? $understanding->resolvedEntity,
+            'resolved_course_id' => $understanding->resolvedCourseId ?? $structuredFees['course_id'],
+            'alias_used' => $aliasResult['hits'][0]['alias'] ?? null,
+            'structured_fees' => $structuredFees['fees'],
+            'fee_source' => $structuredFees['source'],
+            'publication_status' => collect($structuredFees['fees'])->pluck('status')->unique()->values()->all(),
+            'tenant' => ['id' => $tenant->id, 'uuid' => $tenant->uuid, 'name' => $tenant->name, 'external_code' => $tenant->external_code ?? null],
+            'site' => $site ? ['id' => $site->id, 'uuid' => $site->uuid, 'name' => $site->name] : null,
             'ambiguity_state' => $understanding->ambiguityStatus ?? $aliasResult['status'],
             'resolved_location' => $understanding->detectedLocation,
             'active_conversation_context' => $context,

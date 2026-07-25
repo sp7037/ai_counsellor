@@ -58,7 +58,7 @@ class QueryUnderstandingService
 
     /**
      * @param  array<string, mixed>|null  $conversationContext
-     * @param  list<array{id?: int, canonical_label?: string, knowledge_item_id?: ?int, alias?: string, confidence?: float}>  $aliasHits
+     * @param  list<array{id?: int, canonical_label?: string, knowledge_item_id?: ?int, course_id?: ?int, alias?: string, confidence?: float}>  $aliasHits
      */
     public function understand(
         string $message,
@@ -88,8 +88,10 @@ class QueryUnderstandingService
             $entityResolvedFromMessage,
         );
 
+        // Precedence: explicit message course/alias always overrides conversation or page context.
         $resolvedEntity = $entityFromMessage['entity'];
         $resolvedKnowledgeItemId = $entityFromMessage['knowledge_item_id'];
+        $resolvedCourseId = $entityFromMessage['course_id'];
         $entityConfidence = $entityFromMessage['confidence'];
         $entityCandidates = $entityFromMessage['candidates'];
         $aliasAmbiguous = $entityFromMessage['ambiguity'] === 'ambiguous';
@@ -111,6 +113,8 @@ class QueryUnderstandingService
             $resolvedEntity = $contextEntity;
             $contextItemId = $conversationContext['active_entity_knowledge_item_id'] ?? null;
             $resolvedKnowledgeItemId = is_numeric($contextItemId) ? (int) $contextItemId : null;
+            $contextCourseId = $conversationContext['active_course_id'] ?? null;
+            $resolvedCourseId = is_numeric($contextCourseId) ? (int) $contextCourseId : null;
             $entityConfidence = max($entityConfidence, 0.7);
             $isContextualFollowUp = true;
 
@@ -147,6 +151,8 @@ class QueryUnderstandingService
             missingClarification: $missingClarification,
             entityCandidates: $entityCandidates,
             entityConfidence: $entityConfidence,
+            resolvedCourseId: $resolvedCourseId,
+            entityResolvedFromMessage: $entityResolvedFromMessage,
         );
     }
 
@@ -363,13 +369,14 @@ class QueryUnderstandingService
     }
 
     /**
-     * @param  list<array{id?: int, canonical_label?: string, knowledge_item_id?: ?int, alias?: string, confidence?: float}>  $aliasHits
+     * @param  list<array{id?: int, canonical_label?: string, knowledge_item_id?: ?int, course_id?: ?int, alias?: string, confidence?: float}>  $aliasHits
      * @return array{
      *     entity: ?string,
      *     knowledge_item_id: ?int,
+     *     course_id: ?int,
      *     confidence: float,
      *     ambiguity: ?string,
-     *     candidates: list<array{canonical: string, alias: string, knowledge_item_id: ?int, confidence: float}>
+     *     candidates: list<array{canonical: string, alias: string, knowledge_item_id: ?int, course_id: ?int, confidence: float}>
      * }
      */
     private function resolveEntityFromAliasHits(array $aliasHits): array
@@ -386,6 +393,9 @@ class QueryUnderstandingService
                 'knowledge_item_id' => isset($hit['knowledge_item_id']) && $hit['knowledge_item_id'] !== null
                     ? (int) $hit['knowledge_item_id']
                     : null,
+                'course_id' => isset($hit['course_id']) && $hit['course_id'] !== null
+                    ? (int) $hit['course_id']
+                    : null,
                 'confidence' => (float) ($hit['confidence'] ?? 0.0),
             ];
         }
@@ -394,6 +404,7 @@ class QueryUnderstandingService
             return [
                 'entity' => null,
                 'knowledge_item_id' => null,
+                'course_id' => null,
                 'confidence' => 0.0,
                 'ambiguity' => null,
                 'candidates' => [],
@@ -414,6 +425,7 @@ class QueryUnderstandingService
             return [
                 'entity' => null,
                 'knowledge_item_id' => null,
+                'course_id' => null,
                 'confidence' => $topConfidence,
                 'ambiguity' => 'ambiguous',
                 'candidates' => $candidates,
@@ -425,6 +437,7 @@ class QueryUnderstandingService
         return [
             'entity' => $winner['canonical'],
             'knowledge_item_id' => $winner['knowledge_item_id'],
+            'course_id' => $winner['course_id'],
             'confidence' => $winner['confidence'],
             'ambiguity' => null,
             'candidates' => $candidates,

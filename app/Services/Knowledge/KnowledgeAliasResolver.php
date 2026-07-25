@@ -27,7 +27,7 @@ class KnowledgeAliasResolver
     /**
      * @return array{
      *     status: 'exact'|'alias'|'normalised'|'ambiguous'|'none',
-     *     hits: list<array{id: int, canonical_label: string, knowledge_item_id: ?int, alias: string, confidence: float}>
+     *     hits: list<array{id: int, canonical_label: string, knowledge_item_id: ?int, course_id: ?int, alias: string, confidence: float}>
      * }
      */
     public function resolve(Tenant $tenant, string $message, ?int $tenantSiteId = null): array
@@ -144,7 +144,7 @@ class KnowledgeAliasResolver
             ]);
         }
 
-        return KnowledgeAlias::query()->create([
+        $payload = [
             'tenant_id' => $tenant->id,
             'tenant_site_id' => $tenantSiteId,
             'knowledge_item_id' => $data['knowledge_item_id'] ?? null,
@@ -154,7 +154,13 @@ class KnowledgeAliasResolver
             'locale' => $data['locale'] ?? null,
             'status' => $data['status'] ?? KnowledgeAlias::STATUS_ACTIVE,
             'priority' => (int) ($data['priority'] ?? 100),
-        ]);
+        ];
+
+        if (array_key_exists('course_id', $data) && \Illuminate\Support\Facades\Schema::hasColumn('knowledge_aliases', 'course_id')) {
+            $payload['course_id'] = $data['course_id'];
+        }
+
+        return KnowledgeAlias::query()->create($payload);
     }
 
     /**
@@ -178,10 +184,10 @@ class KnowledgeAliasResolver
     /**
      * Prefer longer alias matches; if 2+ different canonical_labels share the top confidence → ambiguous.
      *
-     * @param  list<array{id: int, canonical_label: string, knowledge_item_id: ?int, alias: string, confidence: float}>  $hits
+     * @param  list<array{id: int, canonical_label: string, knowledge_item_id: ?int, course_id: ?int, alias: string, confidence: float}>  $hits
      * @return array{
      *     status: 'exact'|'alias'|'normalised'|'ambiguous'|'none',
-     *     hits: list<array{id: int, canonical_label: string, knowledge_item_id: ?int, alias: string, confidence: float}>
+     *     hits: list<array{id: int, canonical_label: string, knowledge_item_id: ?int, course_id: ?int, alias: string, confidence: float}>
      * }
      */
     private function finalizeHits(string $baseStatus, array $hits): array
@@ -235,7 +241,7 @@ class KnowledgeAliasResolver
     }
 
     /**
-     * @return array{id: int, canonical_label: string, knowledge_item_id: ?int, alias: string, confidence: float}
+     * @return array{id: int, canonical_label: string, knowledge_item_id: ?int, course_id: ?int, alias: string, confidence: float}
      */
     private function hitPayload(KnowledgeAlias $alias, float $confidence): array
     {
@@ -243,6 +249,7 @@ class KnowledgeAliasResolver
             'id' => (int) $alias->id,
             'canonical_label' => (string) $alias->canonical_label,
             'knowledge_item_id' => $alias->knowledge_item_id !== null ? (int) $alias->knowledge_item_id : null,
+            'course_id' => isset($alias->course_id) && $alias->course_id !== null ? (int) $alias->course_id : null,
             'alias' => (string) $alias->alias,
             'confidence' => $confidence,
         ];

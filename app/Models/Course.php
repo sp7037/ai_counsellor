@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
 
-#[Fillable(['uuid', 'name', 'slug', 'description', 'duration', 'study_mode', 'status', 'sort_order', 'created_by'])]
+#[Fillable(['uuid', 'name', 'slug', 'description', 'duration', 'study_mode', 'status', 'sort_order', 'created_by', 'course_code', 'short_name', 'publish_status'])]
 class Course extends Model
 {
     use BelongsToTenant, HasCatalogueSlug;

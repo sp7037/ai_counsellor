@@ -1,0 +1,10 @@
+IRME bulk import release checksums (SHA-256)
+Generated: 2026-07-25
+
+ai-counsellor-irme-bulk-import-20260725.zip
+  size_bytes: 111519
+  sha256: 60B41185728995B2E4FAEF2FE7787595D76961A3AD3CF95E8907B0E88D85B335
+
+IRME_production_import_bundle.zip
+  size_bytes: 20496
+  sha256: fe8f401129901c728391124805504e24fd8c554dde9b18952096f33a904142b8

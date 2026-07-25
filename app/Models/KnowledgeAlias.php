@@ -13,6 +13,7 @@ use Illuminate\Support\Str;
     'tenant_id',
     'tenant_site_id',
     'knowledge_item_id',
+    'course_id',
     'canonical_label',
     'alias',
     'alias_normalized',

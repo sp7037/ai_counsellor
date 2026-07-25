@@ -9,6 +9,92 @@ namespace App\Services\Knowledge;
 class KnowledgeEvidenceComposer
 {
     /**
+     * Compose a fee answer from published structured fee variants for one course.
+     * Never invents amounts; never mixes another course's fees.
+     *
+     * @param  list<array<string, mixed>>  $fees
+     */
+    public function composeFeeAnswer(
+        string $entityLabel,
+        array $fees,
+        string $languageStyle,
+    ): string {
+        $roman = $languageStyle === 'roman_hindi';
+        $entityLabel = trim($entityLabel) !== '' ? trim($entityLabel) : ($roman ? 'is programme' : 'this programme');
+
+        if ($fees === []) {
+            return $roman
+                ? $entityLabel.' ke liye abhi koi published fee detail available nahi hai.'
+                : 'No published fee details are currently available for '.$entityLabel.'.';
+        }
+
+        if (count($fees) === 1) {
+            $fee = $fees[0];
+            $amount = (string) ($fee['amount_formatted'] ?? '');
+            $variant = trim((string) ($fee['variant_label'] ?? $fee['label'] ?? ''));
+            $basis = $this->billingBasisLabel((string) ($fee['billing_basis'] ?? 'unspecified'), $roman);
+
+            if ($roman) {
+                $line = $entityLabel.' ki fee '.$amount;
+                if ($basis !== '') {
+                    $line .= ' ('.$basis.')';
+                }
+                $line .= ' hai';
+                if ($variant !== '') {
+                    $line .= ' — '.$variant;
+                }
+                $line .= '.';
+
+                return $line;
+            }
+
+            $line = 'The fee for '.$entityLabel.' is '.$amount;
+            if ($basis !== '') {
+                $line .= ' ('.$basis.')';
+            }
+            if ($variant !== '') {
+                $line .= ' for '.$variant;
+            }
+            $line .= '.';
+
+            return $line;
+        }
+
+        if ($roman) {
+            $lines = [$entityLabel.' programme ke '.count($fees).' fee options available hain.'];
+            foreach ($fees as $fee) {
+                $variant = trim((string) ($fee['variant_label'] ?? $fee['label'] ?? 'Option'));
+                $amount = (string) ($fee['amount_formatted'] ?? '');
+                $basis = $this->billingBasisLabel((string) ($fee['billing_basis'] ?? 'unspecified'), true);
+                $line = $variant.' ki '.$basis.' fee '.$amount.' hai.';
+                $lines[] = $line;
+            }
+
+            return implode(' ', $lines);
+        }
+
+        $lines = [$entityLabel.' has '.count($fees).' published fee options.'];
+        foreach ($fees as $fee) {
+            $variant = trim((string) ($fee['variant_label'] ?? $fee['label'] ?? 'Option'));
+            $amount = (string) ($fee['amount_formatted'] ?? '');
+            $basis = $this->billingBasisLabel((string) ($fee['billing_basis'] ?? 'unspecified'), false);
+            $lines[] = $variant.': '.$amount.($basis !== '' ? ' ('.$basis.')' : '').'.';
+        }
+
+        return implode(' ', $lines);
+    }
+
+    private function billingBasisLabel(string $basis, bool $roman): string
+    {
+        return match (strtolower($basis)) {
+            'total' => $roman ? 'total' : 'total',
+            'per_year', 'per year' => $roman ? 'per year' : 'per year',
+            'per_semester', 'per semester' => $roman ? 'per semester' : 'per semester',
+            default => '',
+        };
+    }
+
+    /**
      * @param  array<string, string>  $foundByIntent  intent => short evidence excerpt
      * @param  list<string>  $missingIntents
      */

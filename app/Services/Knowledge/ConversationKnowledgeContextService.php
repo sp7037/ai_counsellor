@@ -46,6 +46,7 @@ class ConversationKnowledgeContextService
         ?string $intent,
         ?string $topic,
         bool $shouldOverwrite = true,
+        ?int $courseId = null,
     ): void {
         $this->assertSameTenant($conversation);
 
@@ -54,6 +55,9 @@ class ConversationKnowledgeContextService
         if ($shouldOverwrite) {
             $context['active_entity'] = trim($entity) !== '' ? trim($entity) : $context['active_entity'];
             $context['active_entity_knowledge_item_id'] = $itemId;
+            if ($courseId !== null) {
+                $context['active_course_id'] = $courseId;
+            }
         }
 
         if ($location !== null && trim($location) !== '') {
@@ -141,12 +145,14 @@ class ConversationKnowledgeContextService
     private function defaults(array $context): array
     {
         $itemId = $context['active_entity_knowledge_item_id'] ?? null;
+        $courseId = $context['active_course_id'] ?? null;
 
         return [
             'active_entity' => isset($context['active_entity']) && is_string($context['active_entity']) && $context['active_entity'] !== ''
                 ? $context['active_entity']
                 : null,
             'active_entity_knowledge_item_id' => is_numeric($itemId) ? (int) $itemId : null,
+            'active_course_id' => is_numeric($courseId) ? (int) $courseId : null,
             'active_location' => isset($context['active_location']) && is_string($context['active_location']) && $context['active_location'] !== ''
                 ? $context['active_location']
                 : null,

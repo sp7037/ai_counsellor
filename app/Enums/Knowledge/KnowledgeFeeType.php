@@ -7,6 +7,7 @@ enum KnowledgeFeeType: string
     case Exact = 'exact';
     case StartingFrom = 'starting_from';
     case Range = 'range';
+    case Indicative = 'indicative';
 
     public function label(): string
     {
@@ -14,6 +15,7 @@ enum KnowledgeFeeType: string
             self::Exact => 'Exact amount',
             self::StartingFrom => 'Starting from',
             self::Range => 'Range',
+            self::Indicative => 'Indicative',
         };
     }
 }

@@ -94,6 +94,8 @@ class PublishedKnowledgeSearchService implements KnowledgeRetrievalContract
                 missingClarification: 'course',
                 entityCandidates: $understanding->entityCandidates,
                 entityConfidence: 0.0,
+                resolvedCourseId: null,
+                entityResolvedFromMessage: false,
             );
         }
 

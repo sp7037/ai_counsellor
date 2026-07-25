@@ -26,6 +26,7 @@ use App\Services\Widget\BrowserLocationResolver;
 use App\Services\Conversations\ConversationMessageService;
 use App\Services\Knowledge\ConversationKnowledgeContextService;
 use App\Services\Knowledge\KnowledgeEvidenceComposer;
+use App\Services\Knowledge\StructuredFeeResolver;
 use App\Services\Leads\ChatLeadExtractionService;
 use App\Services\Leads\LeadMetadataUpdateService;
 use App\Services\Leads\LeadNameGuard;
@@ -42,6 +43,7 @@ class ConversationService
         private readonly KnowledgeRetrievalContract $knowledgeRetrieval,
         private readonly ConversationKnowledgeContextService $knowledgeContext,
         private readonly KnowledgeEvidenceComposer $evidenceComposer,
+        private readonly StructuredFeeResolver $structuredFees,
         private readonly AiIdempotencyCoordinator $idempotency,
         private readonly ConversationMessageService $conversationMessages,
         private readonly WidgetEntitlementService $widgetEntitlements,
@@ -280,6 +282,16 @@ class ConversationService
         $failureCount = (int) ($contextState['consecutive_retrieval_failures'] ?? 0);
         $contactThreshold = (int) config('knowledge.fallback.contact_after_failures', 2);
 
+        $structuredFeeResolution = null;
+        if (in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null) {
+            $structuredFeeResolution = $this->structuredFees->resolveForUnderstanding(
+                $session->tenant,
+                $understanding,
+                $session->tenant_site_id,
+            );
+        }
+        $hasStructuredFeeAnswer = is_array($structuredFeeResolution) && ($structuredFeeResolution['fees'] ?? []) !== [];
+
         $qualification = $this->progressiveQualification->processTurn(
             $session->tenant,
             $conversation->fresh(),
@@ -287,7 +299,7 @@ class ConversationService
             $resolved['visitor_message'],
             $understanding,
             [
-                'knowledge_answered' => $knowledge !== [],
+                'knowledge_answered' => $knowledge !== [] || $hasStructuredFeeAnswer,
                 'human_request' => false,
             ],
         );
@@ -323,6 +335,7 @@ class ConversationService
             $subscription,
             $reserved,
             $qualification,
+            $structuredFeeResolution,
         );
 
         if ($deterministic !== null) {
@@ -770,6 +783,7 @@ class ConversationService
         mixed $subscription,
         bool $reserved,
         array $qualification = [],
+        ?array $structuredFeeResolution = null,
     ): ?array {
         $style = $understanding->languageStyle;
 
@@ -787,6 +801,41 @@ class ConversationService
                 true,
                 $qualification,
             );
+        }
+
+        // Structured published fees for the explicitly resolved course (no cross-course fallback).
+        if (in_array('fee', $understanding->intents, true) && $understanding->resolvedEntity !== null) {
+            $feeResolution = $structuredFeeResolution ?? $this->structuredFees->resolveForUnderstanding(
+                $session->tenant,
+                $understanding,
+                $session->tenant_site_id,
+            );
+
+            if (($feeResolution['fees'] ?? []) !== []) {
+                $entityLabel = $feeResolution['course']?->short_name
+                    ?: $feeResolution['course']?->name
+                    ?: $understanding->resolvedEntity;
+
+                $replyBody = $this->evidenceComposer->composeFeeAnswer(
+                    (string) $entityLabel,
+                    $feeResolution['fees'],
+                    $style,
+                );
+
+                return $this->finishDeterministicReply(
+                    $session,
+                    $conversation,
+                    $visitorMessage,
+                    $subscription,
+                    $reserved,
+                    $replyBody,
+                    'knowledge_answer',
+                    $understanding,
+                    $knowledge,
+                    false,
+                    $qualification,
+                );
+            }
         }
 
         // Unknown short course abbreviations / hinglish interest ("Mujhe xyz krna h") —
@@ -1039,7 +1088,10 @@ class ConversationService
             return;
         }
 
-        if ($understanding->resolvedEntity !== null && $knowledge !== [] && ! $understanding->isAmbiguous()) {
+        if ($understanding->resolvedEntity !== null
+            && ! $understanding->isAmbiguous()
+            && ($knowledge !== [] || $responseType === 'knowledge_answer')
+        ) {
             $this->knowledgeContext->rememberSuccessfulEntity(
                 $conversation,
                 $understanding->resolvedEntity,
@@ -1048,6 +1100,7 @@ class ConversationService
                 $understanding->intents[0] ?? null,
                 $knowledge[0]['title'] ?? $understanding->resolvedEntity,
                 true,
+                $understanding->resolvedCourseId,
             );
 
             return;

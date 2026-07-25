@@ -23,6 +23,7 @@ use Illuminate\Support\Str;
     'timezone',
     'locale',
     'status',
+    'external_code',
     'activated_at',
     'suspended_at',
     'suspension_reason',
