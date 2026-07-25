@@ -1,9 +1,9 @@
-﻿# Book intent + location capture hotfix runtime file manifest
+﻿# Book intent + location capture + visitor-name consistency hotfix
 # Paths relative to application root
 # Generated: 2026-07-25
 # Release: book-intent-location-flow-hotfix-20260725
 # Branch: cursor/book-intent-location-flow-fix
-# Commit: 572cda8744d8f4ab0fb9f802915b7aedefba2300
+# Commit: eec2669f2cf9bfadf4f3d622a041d3acda7a31a8
 MODIFY	app/Models/KnowledgeDocument.php
 MODIFY	app/Services/BulkImport/Importers/AssistantWidgetImporter.php
 MODIFY	app/Services/Knowledge/KnowledgeEvidenceComposer.php
@@ -12,11 +12,17 @@ MODIFY	app/Services/Knowledge/PublishedKnowledgeSearchService.php
 MODIFY	app/Services/Knowledge/QueryUnderstandingService.php
 ADD	app/Services/Knowledge/StructuredDocumentResolver.php
 MODIFY	app/Services/Leads/LeadIdentityResolver.php
+MODIFY	app/Services/Leads/LeadNameGuard.php
 MODIFY	app/Services/Leads/ProgressiveLeadQualificationService.php
+ADD	app/Services/Leads/VisitorProfileResolutionService.php
+MODIFY	app/Services/AI/AiPromptBuilder.php
+MODIFY	app/Services/AI/ConversationContextBuilder.php
 MODIFY	app/Services/Widget/ConversationService.php
+MODIFY	app/Http/Controllers/Widget/WidgetGatewayController.php
 MODIFY	resources/js/widget/embed.js
 MODIFY	resources/views/livewire/tenant/knowledge/search-debugger.blade.php
 MODIFY	public/build/widget.js
 MODIFY	public/build/manifest.json
 ADD	tests/Feature/Knowledge/BookIntentFeePrecedenceTest.php
 ADD	tests/Feature/Leads/LocationCaptureRequiredFieldsTest.php
+ADD	tests/Feature/Leads/VisitorNameCaptureConsistencyTest.php

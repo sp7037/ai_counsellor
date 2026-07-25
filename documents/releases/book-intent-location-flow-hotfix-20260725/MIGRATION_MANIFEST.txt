@@ -1,3 +1,2 @@
 ﻿# Migration manifest — book-intent-location-flow-hotfix-20260725
-# This hotfix ships NO new migrations.
-# Do not run migrate for this package unless a later release adds schema changes.
+This hotfix ships NO new migrations.
