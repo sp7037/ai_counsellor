@@ -379,7 +379,14 @@ class QueryUnderstandingService
             return array_keys($ordered);
         }
 
-        return array_keys($found);
+        // Bare product mention ("cms ed book", "handbook") still means purchase/store intent.
+        unset($found['fee'], $found['location'], $found['documents'], $found['overview']);
+        $ordered = ['book_purchase' => true];
+        foreach ($found as $intent => $_) {
+            $ordered[$intent] = true;
+        }
+
+        return array_keys($ordered);
     }
 
     /**

@@ -292,6 +292,15 @@ class WidgetGatewayController extends Controller
             'city' => $result['city'] ?? null,
             'state' => $result['state'] ?? null,
             'city_state' => $result['city_state'] ?? null,
+            'show_location_chip' => (bool) ($result['show_location_chip'] ?? false),
+            'visitor_profile' => $result['visitor_profile'] ?? null,
+            'reply' => ($result['reply'] ?? null) ? [
+                'uuid' => $result['reply']->uuid,
+                'role' => $result['reply']->role->value,
+                'body' => $result['reply']->body,
+                'created_at' => $result['reply']->created_at?->toIso8601String(),
+                'sender_name' => $result['reply']->sender_display_name,
+            ] : null,
         ]);
     }
 

@@ -103,6 +103,12 @@ class VisitorProfileResolutionService
         if (filled($meta['timeline'] ?? null) || filled($extracted['metadata']['timeline'] ?? null)) {
             $known[] = 'start_timeline';
         }
+        if (filled($meta['class_12_passing_year'] ?? null) || filled($extracted['metadata']['class_12_passing_year'] ?? null)) {
+            $known[] = 'class_12_passing_year';
+        }
+        if (filled($meta['class_12_subjects'] ?? null) || filled($extracted['metadata']['class_12_subjects'] ?? null)) {
+            $known[] = 'class_12_subjects';
+        }
         $known = array_values(array_unique($known));
 
         $required = $this->requiredFields($tenant);
@@ -240,7 +246,7 @@ class VisitorProfileResolutionService
             : [];
 
         if (is_array($cfg['required_fields'] ?? null) && $cfg['required_fields'] !== []) {
-            return array_values(array_map('strval', $cfg['required_fields']));
+            return $this->withEducationClass12Fields(array_values(array_map('strval', $cfg['required_fields'])));
         }
 
         if (filled($metadata['lead_required_fields'] ?? null)) {
@@ -254,6 +260,12 @@ class VisitorProfileResolutionService
                 'location' => 'location',
                 'course' => 'interested_entity',
                 'interested_entity' => 'interested_entity',
+                'passing_year' => 'class_12_passing_year',
+                'class_12_passing_year' => 'class_12_passing_year',
+                '12th_year' => 'class_12_passing_year',
+                'subjects' => 'class_12_subjects',
+                'class_12_subjects' => 'class_12_subjects',
+                '12th_subjects' => 'class_12_subjects',
             ];
             $out = [];
             foreach ($parts as $part) {
@@ -262,8 +274,10 @@ class VisitorProfileResolutionService
                     $out[] = $map[$key];
                 }
             }
+            $out = array_values(array_unique($out));
+            $out = $this->withEducationClass12Fields($out);
             if ($out !== []) {
-                return array_values(array_unique($out));
+                return $out;
             }
         }
 
@@ -271,5 +285,26 @@ class VisitorProfileResolutionService
             'strval',
             (array) config('leads.progressive.required_fields', ['full_name', 'mobile']),
         ));
+    }
+
+    /**
+     * @param  list<string>  $fields
+     * @return list<string>
+     */
+    private function withEducationClass12Fields(array $fields): array
+    {
+        $fields = array_values(array_unique(array_map('strval', $fields)));
+
+        if (in_array('location', $fields, true)
+            && in_array('interested_entity', $fields, true)
+            && ! in_array('class_12_passing_year', $fields, true)
+            && ! in_array('class_12_subjects', $fields, true)
+        ) {
+            $insertAt = array_search('location', $fields, true);
+            $insertAt = $insertAt === false ? count($fields) : $insertAt + 1;
+            array_splice($fields, $insertAt, 0, ['class_12_passing_year', 'class_12_subjects']);
+        }
+
+        return $fields;
     }
 }

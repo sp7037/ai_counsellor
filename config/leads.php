@@ -30,6 +30,8 @@ return [
             'full_name',
             'mobile',
             'location',
+            'class_12_passing_year',
+            'class_12_subjects',
             'interested_entity',
             'preferred_contact_time',
             'email',
@@ -45,6 +47,8 @@ return [
         /** @var list<string> */
         'optional_fields' => [
             'location',
+            'class_12_passing_year',
+            'class_12_subjects',
             'interested_entity',
             'preferred_contact_time',
             'email',

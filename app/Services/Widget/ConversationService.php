@@ -395,6 +395,9 @@ class ConversationService
         );
         $conversation->refresh()->loadMissing('lead');
 
+        $progressiveCapturedThisMessage = $this->wasProgressiveFieldCaptured($qualification['extracted'] ?? []);
+        $contactCapturedThisMessage = $contactCapturedThisMessage || $progressiveCapturedThisMessage;
+
         // Refresh contact capture assessment using progressive next-field (one at a time).
         if (! ($counsellingAssessment['active'] ?? false)) {
             $contactCaptureAssessment = [
@@ -407,6 +410,72 @@ class ConversationService
                 $contactCaptureAssessment,
                 $conversation,
                 $context,
+            );
+        }
+
+        // Residence / profile answers must not be treated as campus-location knowledge queries.
+        if ($progressiveCapturedThisMessage) {
+            if ($subscription !== null && $reserved) {
+                $this->usage->releaseReservation($session->tenant, UsageMetric::AiRuns, $subscription);
+            }
+
+            $content = 'Thanks, I have noted your details.';
+            if (filled($qualification['next_question'] ?? null)) {
+                $content = $this->progressiveQualification->applyToAssistantReply(
+                    $content,
+                    'contact_capture_continue',
+                    $qualification,
+                    $qualification['lead'] ?? $conversation->lead,
+                );
+            } elseif ((bool) ($qualification['contact_ready'] ?? false)) {
+                $content = $this->contactDetailsSavedMessage();
+            }
+
+            $reply = DB::transaction(function () use ($session, $conversation, $resolved, $content): Message {
+                $conversation->update([
+                    'last_message_at' => now(),
+                    'last_visitor_message_at' => now(),
+                ]);
+
+                return Message::query()->create([
+                    'tenant_id' => $session->tenant_id,
+                    'conversation_id' => $conversation->id,
+                    'role' => MessageRole::Assistant->value,
+                    'body' => $content,
+                    'metadata' => [
+                        'type' => 'contact_capture_continue',
+                        'triggering_message_uuid' => $resolved['visitor_message']->uuid,
+                    ],
+                ]);
+            });
+
+            $this->progressiveQualification->markAskedIfEmitted(
+                $qualification['lead'] ?? $conversation->lead,
+                $qualification['next_field'] ?? null,
+                $qualification['next_question'] ?? null,
+                $content,
+                $reply,
+            );
+
+            $freshConversation = $conversation->fresh()->loadMissing('lead');
+            $freshContext = $this->contextBuilder->build($freshConversation);
+            $showChip = $this->shouldOfferLocationChip(
+                $counsellingAssessment,
+                [
+                    'active' => (bool) ($qualification['active'] ?? false),
+                    'next_field' => $qualification['next_field'] ?? null,
+                    'next_question' => $qualification['next_question'] ?? null,
+                ],
+                $freshContext,
+            );
+
+            return $this->widgetTurnPayload(
+                $resolved['visitor_message'],
+                $reply,
+                $freshConversation->mode->value,
+                $this->handoffPromotion->evaluate($freshConversation, $body, $reply, $knowledge),
+                $showChip,
+                $qualification,
             );
         }
 
@@ -790,7 +859,15 @@ class ConversationService
     }
 
     /**
-     * @return array{saved: bool, city: ?string, state: ?string, city_state: ?string}
+     * @return array{
+     *     saved: bool,
+     *     city: ?string,
+     *     state: ?string,
+     *     city_state: ?string,
+     *     reply: ?Message,
+     *     show_location_chip: bool,
+     *     visitor_profile: ?array<string, mixed>
+     * }
      */
     public function updateVisitorLocation(
         WidgetSession $session,
@@ -799,16 +876,21 @@ class ConversationService
         ?float $latitude = null,
         ?float $longitude = null,
     ): array {
+        $empty = [
+            'saved' => false,
+            'city' => null,
+            'state' => null,
+            'city_state' => null,
+            'reply' => null,
+            'show_location_chip' => true,
+            'visitor_profile' => null,
+        ];
+
         $conversation = $session->conversation->fresh()->loadMissing('lead');
         $lead = $conversation->lead ?? $this->leadExtraction->ensureWidgetLead($session->tenant, $conversation);
 
         if ($lead === null) {
-            return [
-                'saved' => false,
-                'city' => null,
-                'state' => null,
-                'city_state' => null,
-            ];
+            return $empty;
         }
 
         if ($latitude !== null && $longitude !== null) {
@@ -824,12 +906,7 @@ class ConversationService
         $state = $state !== null ? trim($state) : null;
 
         if ($city === '' || $city === 'Nearby area') {
-            return [
-                'saved' => false,
-                'city' => null,
-                'state' => null,
-                'city_state' => null,
-            ];
+            return $empty;
         }
 
         $cityState = trim($city.($state ? ', '.$state : ''));
@@ -844,6 +921,13 @@ class ConversationService
                 'location_consented' => true,
                 'geo_latitude' => $latitude,
                 'geo_longitude' => $longitude,
+                'field_provenance' => [
+                    'location' => [
+                        'extraction_method' => 'browser_geolocation',
+                        'confidence' => 0.95,
+                        'source_type' => 'browser_geolocation',
+                    ],
+                ],
             ], fn ($value) => $value !== null),
         ], [
             'overwrite_location' => true,
@@ -851,11 +935,72 @@ class ConversationService
             'enquiry_summary_append' => 'Location: '.$cityState,
         ]);
 
+        $conversation->refresh()->loadMissing('lead');
+
+        $qualification = $this->progressiveQualification->processTurn(
+            $session->tenant,
+            $conversation,
+            'Shared location via browser',
+            null,
+            null,
+            [
+                'force_activate' => true,
+                'location_captured_via_button' => true,
+            ],
+        );
+
+        $content = 'Thanks for sharing your location.';
+        if (filled($qualification['next_question'] ?? null)) {
+            $content = $this->progressiveQualification->applyToAssistantReply(
+                $content,
+                'contact_capture_continue',
+                $qualification,
+                $qualification['lead'] ?? $conversation->lead,
+            );
+        } elseif ((bool) ($qualification['contact_ready'] ?? false)) {
+            $content = $this->contactDetailsSavedMessage();
+        }
+
+        $reply = Message::query()->create([
+            'tenant_id' => $session->tenant_id,
+            'conversation_id' => $conversation->id,
+            'role' => MessageRole::Assistant->value,
+            'body' => $content,
+            'metadata' => [
+                'type' => 'location_capture_continue',
+                'location_source' => 'browser_geolocation',
+            ],
+        ]);
+
+        $this->progressiveQualification->markAskedIfEmitted(
+            $qualification['lead'] ?? $conversation->lead,
+            $qualification['next_field'] ?? null,
+            $qualification['next_question'] ?? null,
+            $content,
+            $reply,
+        );
+
         return [
             'saved' => true,
             'city' => $city,
             'state' => $state,
             'city_state' => $cityState,
+            'reply' => $reply,
+            'show_location_chip' => false,
+            'visitor_profile' => [
+                'resolved_visitor_name' => $qualification['resolved_visitor_name'] ?? null,
+                'name_source' => $qualification['name_source'] ?? null,
+                'resolved_mobile' => $qualification['resolved_mobile'] ?? null,
+                'mobile_source' => $qualification['mobile_source'] ?? null,
+                'resolved_city' => $qualification['resolved_city'] ?? $cityState,
+                'city_source' => $qualification['city_source'] ?? 'browser_geolocation',
+                'next_missing_required_field' => $qualification['next_missing_required_field']
+                    ?? $qualification['next_field']
+                    ?? null,
+                'lead_complete' => (bool) ($qualification['lead_complete'] ?? false),
+                'handoff_eligible' => (bool) ($qualification['handoff_eligible'] ?? false),
+                'handoff_requested' => (bool) ($qualification['handoff_requested'] ?? false),
+            ],
         ];
     }
 
@@ -1521,6 +1666,25 @@ class ConversationService
         }
 
         return $this->nameGuard->isValidPersonName($extracted['full_name'] ?? null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $extracted
+     */
+    private function wasProgressiveFieldCaptured(array $extracted): bool
+    {
+        if (filled($extracted['location'] ?? null)
+            || filled($extracted['full_name'] ?? null)
+            || filled($extracted['mobile'] ?? null)
+            || filled($extracted['email'] ?? null)
+        ) {
+            return true;
+        }
+
+        $meta = is_array($extracted['metadata'] ?? null) ? $extracted['metadata'] : [];
+
+        return filled($meta['class_12_passing_year'] ?? null)
+            || filled($meta['class_12_subjects'] ?? null);
     }
 
     private function waitingReply(Conversation $conversation): ?Message

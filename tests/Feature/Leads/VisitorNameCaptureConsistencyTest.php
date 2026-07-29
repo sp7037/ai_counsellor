@@ -227,15 +227,22 @@ class VisitorNameCaptureConsistencyTest extends TestCase
         $this->postMessage($token, 'CMS ED fee');
         $this->postMessage($token, 'Salauddin');
         $this->postMessage($token, '9876543210');
-        $done = $this->postMessage($token, 'I am currently located in Ranchi');
+        $city = $this->postMessage($token, 'I am currently located in Ranchi');
+        $this->assertStringContainsString('12th', (string) $city->json('reply.body'));
+        $year = $this->postMessage($token, 'I passed 12th in 2021');
+        $this->assertStringContainsString('subjects', mb_strtolower((string) $year->json('reply.body')));
+        $done = $this->postMessage($token, 'PCB');
 
         $body = (string) $done->json('reply.body');
         $this->assertStringNotContainsString('May I know your name?', $body);
         $this->assertStringNotContainsStringIgnoringCase('mobile number', $body);
         $this->assertStringNotContainsString('Which city are you currently located in?', $body);
         $this->assertStringNotContainsStringIgnoringCase('Which course or service', $body);
-        $this->assertTrue((bool) ($done->json('visitor_profile.lead_complete')
-            || Lead::query()->where('tenant_id', $tenant->id)->latest('id')->first()?->metadata['progressive_qualification']['contact_ready'] ?? false));
+        $lead = Lead::query()->where('tenant_id', $tenant->id)->latest('id')->first();
+        $this->assertTrue((bool) (
+            $done->json('visitor_profile.lead_complete')
+            || ($lead?->metadata['progressive_qualification']['contact_ready'] ?? false)
+        ));
     }
 
     public function test_fresh_visitor_receives_no_previous_identity(): void

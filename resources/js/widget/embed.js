@@ -1932,17 +1932,29 @@
                         }),
                     });
 
-                    state.showLocationChip = false;
+                    state.showLocationChip = data.show_location_chip === true ? true : false;
                     state.locationChipDismissed = true;
                     updateLocationChip();
 
-                    const label = (data.city_state || [data.city, data.state].filter(Boolean).join(', ')).trim();
-                    const notice = label
-                        ? `Thanks — location saved (${label}).`
-                        : 'Thanks — location saved.';
+                    if (data.reply && data.reply.body) {
+                        state.messages.push({
+                            role: 'assistant',
+                            body: data.reply.body,
+                            uuid: data.reply.uuid || null,
+                            created_at: data.reply.created_at || null,
+                            sender_name: data.reply.sender_name || null,
+                        });
+                        renderMessages();
+                        showStatus('Location saved.', { success: true });
+                    } else {
+                        const label = (data.city_state || [data.city, data.state].filter(Boolean).join(', ')).trim();
+                        const notice = label
+                            ? `Thanks — location saved (${label}).`
+                            : 'Thanks — location saved.';
 
-                    appendSystemNotice(notice);
-                    showStatus(notice, { success: true });
+                        appendSystemNotice(notice);
+                        showStatus(notice, { success: true });
+                    }
                 } catch (error) {
                     showError('Could not save location. Please type your city and state in chat.');
                     if (chip) {

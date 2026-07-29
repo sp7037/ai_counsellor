@@ -163,10 +163,11 @@ class LocationCaptureRequiredFieldsTest extends TestCase
 
         $this->assertStringNotContainsString('Which city are you currently located in?', (string) $city->json('reply.body'));
         $this->assertFalse((bool) $city->json('show_location_chip'));
+        $this->assertStringContainsString('12th', (string) $city->json('reply.body'));
 
         $lead = Lead::query()->where('tenant_id', $tenant->id)->first();
         $this->assertSame('Ranchi', $lead?->location);
-        $this->assertTrue((bool) ($lead?->metadata['progressive_qualification']['contact_ready'] ?? false));
+        $this->assertTrue(empty($lead?->metadata['progressive_qualification']['contact_ready'] ?? null));
     }
 
     public function test_location_from_different_site_is_not_reused(): void
@@ -238,16 +239,23 @@ class LocationCaptureRequiredFieldsTest extends TestCase
         $this->postMessage($token, 'CMS ED fee');
         $this->postMessage($token, 'My name is Anita Sharma');
         $this->postMessage($token, '9876543210');
-        $this->postMessage($token, 'I live in Jamshedpur');
+        $city = $this->postMessage($token, 'I live in Jamshedpur');
+        $cityBody = (string) $city->json('reply.body');
+
+        $this->assertStringContainsString('12th', $cityBody);
+        $this->assertStringNotContainsString('Which city are you currently located in?', $cityBody);
+
+        $year = $this->postMessage($token, 'I passed 12th in 2022');
+        $this->assertStringContainsString('subjects', mb_strtolower((string) $year->json('reply.body')));
+
+        $this->postMessage($token, 'PCB');
 
         $lead = Lead::query()->where('tenant_id', $tenant->id)->latest('id')->first();
         $this->assertNotNull($lead);
         $this->assertNotEmpty($lead->location);
+        $this->assertSame('2022', $lead->metadata['class_12_passing_year'] ?? null);
+        $this->assertSame('PCB', $lead->metadata['class_12_subjects'] ?? null);
         $this->assertTrue((bool) ($lead->metadata['progressive_qualification']['contact_ready'] ?? false));
-        $this->assertStringNotContainsString(
-            'Which city are you currently located in?',
-            (string) Lead::query()->whereKey($lead->id)->value('enquiry_summary'),
-        );
     }
 
     public function test_browser_location_completes_lead_and_hides_chip(): void
@@ -258,7 +266,7 @@ class LocationCaptureRequiredFieldsTest extends TestCase
         $this->postMessage($token, 'My name is Anita Sharma');
         $this->postMessage($token, '9876543210');
 
-        $this->postJson('/widget/v1/location', [
+        $location = $this->postJson('/widget/v1/location', [
             'city' => 'Patna',
             'state' => 'Bihar',
             'consent' => true,
@@ -266,6 +274,11 @@ class LocationCaptureRequiredFieldsTest extends TestCase
             'Origin' => 'http://127.0.0.1:8000',
             'Authorization' => 'Bearer '.$token,
         ])->assertOk();
+
+        $replyBody = (string) $location->json('reply.body');
+        $this->assertStringContainsString('Thanks for sharing your location', $replyBody);
+        $this->assertStringContainsString('12th', $replyBody);
+        $this->assertFalse((bool) $location->json('show_location_chip'));
 
         $lead = Lead::query()->where('tenant_id', $tenant->id)->latest('id')->first();
         $this->assertSame('Patna', $lead?->location);

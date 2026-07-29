@@ -157,6 +157,32 @@ class BookIntentFeePrecedenceTest extends TestCase
         $this->assertNotNull($dry['document_store_link_result']);
     }
 
+    public function test_bare_cms_ed_book_detects_book_purchase_and_returns_store_link(): void
+    {
+        ['tenant' => $tenant, 'token' => $token] = $this->setupCmsEdBookFixtures();
+
+        $understanding = app(QueryUnderstandingService::class)->understand(
+            'cms ed book',
+            null,
+            app(KnowledgeAliasResolver::class)->resolve($tenant, 'cms ed book')['hits'],
+        );
+
+        $this->assertContains('book_purchase', $understanding->intents);
+        $this->assertNotContains('fee', $understanding->intents);
+
+        $dry = app(KnowledgeSearchDryRunService::class)->dryRun($tenant, 'cms ed book');
+        $this->assertSame('book_product_intent_override', $dry['structured_fee_resolver_skipped_reason']);
+        $this->assertSame('structured_document', $dry['structured_resolver_selected']);
+        $this->assertNotNull($dry['document_store_link_result']);
+        $this->assertNotSame('fallback', $dry['proposed_response_type'] ?? null);
+
+        $response = $this->postMessage($token, 'cms ed book');
+        $body = (string) $response->json('reply.body');
+        $this->assertStringContainsString('irme.in/shop', $body);
+        $this->assertStringNotContainsString('21,500', $body);
+        $this->assertStringNotContainsString('70,000', $body);
+    }
+
     public function test_order_handbook_returns_store_link_not_course_fee(): void
     {
         ['token' => $token] = $this->setupCmsEdBookFixtures();

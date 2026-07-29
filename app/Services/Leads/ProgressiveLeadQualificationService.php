@@ -303,6 +303,12 @@ class ProgressiveLeadQualificationService
                 ? 'Counsellor aapse kis mobile number par contact kare?'
                 : 'What mobile number can our team use to contact you?',
             'location' => $roman ? 'Aap kis city se hain?' : 'Which city are you currently located in?',
+            'class_12_passing_year' => $roman
+                ? 'Aapne 12th kis year mein pass kiya tha?'
+                : 'In which year did you pass your 12th class?',
+            'class_12_subjects' => $roman
+                ? '12th mein aapke subjects kya the? (jaise PCB, PCM)'
+                : 'What subjects did you take in 12th class? (for example PCB or PCM)',
             'interested_entity' => $roman
                 ? 'Aap kis course ya service mein interested hain?'
                 : 'Which course or service are you interested in?',
@@ -461,6 +467,26 @@ class ProgressiveLeadQualificationService
                 'requested_service_location',
             );
             // Do not set lead.location from availability questions alone.
+        }
+
+        $passingYear = $this->extractClass12PassingYear($message, $lead);
+        if ($passingYear !== null) {
+            $extracted['metadata']['class_12_passing_year'] = $passingYear;
+            $extracted['metadata']['field_provenance']['class_12_passing_year'] = $this->provenance(
+                'deterministic_explicit',
+                0.9,
+                'visitor_declared',
+            );
+        }
+
+        $subjects = $this->extractClass12Subjects($message, $lead);
+        if ($subjects !== null) {
+            $extracted['metadata']['class_12_subjects'] = $subjects;
+            $extracted['metadata']['field_provenance']['class_12_subjects'] = $this->provenance(
+                'deterministic_explicit',
+                0.88,
+                'visitor_declared',
+            );
         }
 
         if ($understanding?->resolvedEntity && ! $understanding->isAmbiguous()) {
@@ -706,6 +732,12 @@ class ProgressiveLeadQualificationService
         if (filled($meta['timeline'] ?? null)) {
             $known[] = 'start_timeline';
         }
+        if (filled($meta['class_12_passing_year'] ?? null)) {
+            $known[] = 'class_12_passing_year';
+        }
+        if (filled($meta['class_12_subjects'] ?? null)) {
+            $known[] = 'class_12_subjects';
+        }
 
         return array_values(array_unique($known));
     }
@@ -898,8 +930,8 @@ class ProgressiveLeadQualificationService
         }
 
         return array_values(config('leads.progressive.field_order', [
-            'full_name', 'mobile', 'location', 'interested_entity',
-            'preferred_contact_time', 'email', 'start_timeline',
+            'full_name', 'mobile', 'location', 'class_12_passing_year', 'class_12_subjects',
+            'interested_entity', 'preferred_contact_time', 'email', 'start_timeline',
         ]));
     }
 
@@ -945,7 +977,7 @@ class ProgressiveLeadQualificationService
     {
         $cfg = $this->progressiveConfig($tenant);
         if (is_array($cfg['contact_ready_fields'] ?? null) && $cfg['contact_ready_fields'] !== []) {
-            return array_values(array_map('strval', $cfg['contact_ready_fields']));
+            return $this->withEducationClass12Fields(array_values(array_map('strval', $cfg['contact_ready_fields'])));
         }
 
         // When bulk import / required fields include location/course, treat them as contact-ready too.
@@ -962,7 +994,7 @@ class ProgressiveLeadQualificationService
             $fields[] = 'preferred_contact_time';
         }
 
-        return array_values(array_unique($fields));
+        return $this->withEducationClass12Fields(array_values(array_unique($fields)));
     }
 
     /**
@@ -972,13 +1004,34 @@ class ProgressiveLeadQualificationService
     {
         $cfg = $this->progressiveConfig($tenant);
         if (is_array($cfg['required_fields'] ?? null) && $cfg['required_fields'] !== []) {
-            return array_values(array_map('strval', $cfg['required_fields']));
+            return $this->withEducationClass12Fields(array_values(array_map('strval', $cfg['required_fields'])));
         }
 
-        return array_values(array_map(
+        return $this->withEducationClass12Fields(array_values(array_map(
             'strval',
             (array) config('leads.progressive.required_fields', ['full_name', 'mobile']),
-        ));
+        )));
+    }
+
+    /**
+     * @param  list<string>  $fields
+     * @return list<string>
+     */
+    private function withEducationClass12Fields(array $fields): array
+    {
+        $fields = array_values(array_unique(array_map('strval', $fields)));
+
+        if (in_array('location', $fields, true)
+            && in_array('interested_entity', $fields, true)
+            && ! in_array('class_12_passing_year', $fields, true)
+            && ! in_array('class_12_subjects', $fields, true)
+        ) {
+            $insertAt = array_search('location', $fields, true);
+            $insertAt = $insertAt === false ? count($fields) : $insertAt + 1;
+            array_splice($fields, $insertAt, 0, ['class_12_passing_year', 'class_12_subjects']);
+        }
+
+        return $fields;
     }
 
     private function fieldIsRequired(Tenant $tenant, string $field): bool
@@ -1007,7 +1060,7 @@ class ProgressiveLeadQualificationService
                 if (! is_array($cfg['contact_ready_fields'] ?? null) || $cfg['contact_ready_fields'] === []) {
                     $cfg['contact_ready_fields'] = $mapped;
                 }
-                foreach (['location', 'interested_entity'] as $field) {
+                foreach (['location', 'interested_entity', 'class_12_passing_year', 'class_12_subjects'] as $field) {
                     if (in_array($field, $mapped, true)) {
                         $cfg[$field.'_required'] = true;
                     }
@@ -1045,6 +1098,14 @@ class ProgressiveLeadQualificationService
             'email' => 'email',
             'preferred_contact_time' => 'preferred_contact_time',
             'start_timeline' => 'start_timeline',
+            'passing_year' => 'class_12_passing_year',
+            'class_12_passing_year' => 'class_12_passing_year',
+            '12th_year' => 'class_12_passing_year',
+            'year' => 'class_12_passing_year',
+            'subjects' => 'class_12_subjects',
+            'class_12_subjects' => 'class_12_subjects',
+            '12th_subjects' => 'class_12_subjects',
+            'subject' => 'class_12_subjects',
         ];
 
         $out = [];
@@ -1056,7 +1117,90 @@ class ProgressiveLeadQualificationService
             $out[] = $map[$key];
         }
 
-        return array_values(array_unique($out));
+        $out = array_values(array_unique($out));
+
+        // Education counselling flows that require city + course also collect 12th year/subjects.
+        if (in_array('location', $out, true)
+            && in_array('interested_entity', $out, true)
+            && ! in_array('class_12_passing_year', $out, true)
+            && ! in_array('class_12_subjects', $out, true)
+        ) {
+            $insertAt = array_search('location', $out, true);
+            $insertAt = $insertAt === false ? count($out) : $insertAt + 1;
+            array_splice($out, $insertAt, 0, ['class_12_passing_year', 'class_12_subjects']);
+        }
+
+        return $out;
+    }
+
+    private function extractClass12PassingYear(string $message, ?Lead $lead): ?string
+    {
+        $message = trim($message);
+        if ($message === '') {
+            return null;
+        }
+
+        if (preg_match('/\b(?:pass(?:ed)?|passing|12th|class\s*12|intermediate|hs)\b.{0,24}\b((?:19|20)\d{2})\b/iu', $message, $m)) {
+            return $m[1];
+        }
+
+        if (preg_match('/\b((?:19|20)\d{2})\b.{0,24}\b(?:pass(?:ed)?|passing|12th|class\s*12)\b/iu', $message, $m)) {
+            return $m[1];
+        }
+
+        // Bare year reply when that field was just asked.
+        if ($this->fieldWasAsked($lead, 'class_12_passing_year')
+            && preg_match('/^\s*((?:19|20)\d{2})\s*$/u', $message, $m)
+        ) {
+            $year = (int) $m[1];
+            $now = (int) date('Y');
+            if ($year >= 1990 && $year <= ($now + 1)) {
+                return $m[1];
+            }
+        }
+
+        return null;
+    }
+
+    private function extractClass12Subjects(string $message, ?Lead $lead): ?string
+    {
+        $message = trim($message);
+        if ($message === '') {
+            return null;
+        }
+
+        $lower = mb_strtolower($message);
+        $known = [
+            'pcb' => 'PCB',
+            'pcm' => 'PCM',
+            'pcmb' => 'PCMB',
+            'arts' => 'Arts',
+            'commerce' => 'Commerce',
+            'science' => 'Science',
+        ];
+
+        foreach ($known as $needle => $label) {
+            if (preg_match('/\b'.preg_quote($needle, '/').'\b/u', $lower)) {
+                return $label;
+            }
+        }
+
+        if (preg_match('/\b(?:subjects?|stream)\b[:\s-]+([a-zA-Z][a-zA-Z\s,&\/]{1,40})/iu', $message, $m)) {
+            return trim($m[1]);
+        }
+
+        // Short subject-only reply only when that field was asked.
+        if ($this->fieldWasAsked($lead, 'class_12_subjects')
+            && preg_match('/^\s*([A-Za-z][A-Za-z\s,&\/]{1,40})\s*$/u', $message, $m)
+            && ! preg_match('/\b(fee|fees|course|admission|buy|book|live|from|in|year|pass)\b/iu', $message)
+        ) {
+            $candidate = trim($m[1]);
+            if (str_word_count($candidate) <= 6) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 
     private function locationSource(?Lead $lead): ?string

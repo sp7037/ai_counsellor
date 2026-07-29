@@ -89,7 +89,7 @@ class AssistantWidgetImporter extends AbstractEntityImporter
                         : [];
                     $progressive['required_fields'] = $mapped;
                     $progressive['contact_ready_fields'] = $mapped;
-                    foreach (['location', 'interested_entity', 'email', 'preferred_contact_time', 'start_timeline'] as $field) {
+                    foreach (['location', 'interested_entity', 'class_12_passing_year', 'class_12_subjects', 'email', 'preferred_contact_time', 'start_timeline'] as $field) {
                         if (in_array($field, $mapped, true)) {
                             $progressive[$field.'_required'] = true;
                         }
@@ -121,7 +121,7 @@ class AssistantWidgetImporter extends AbstractEntityImporter
         $map = [
             'name' => 'full_name',
             'full_name' => 'full_name',
-            'fullname' => 'full_name',
+            'visitor' => 'full_name',
             'mobile' => 'mobile',
             'phone' => 'mobile',
             'city' => 'location',
@@ -132,6 +132,12 @@ class AssistantWidgetImporter extends AbstractEntityImporter
             'email' => 'email',
             'preferred_contact_time' => 'preferred_contact_time',
             'start_timeline' => 'start_timeline',
+            'passing_year' => 'class_12_passing_year',
+            'class_12_passing_year' => 'class_12_passing_year',
+            '12th_year' => 'class_12_passing_year',
+            'subjects' => 'class_12_subjects',
+            'class_12_subjects' => 'class_12_subjects',
+            '12th_subjects' => 'class_12_subjects',
         ];
 
         $out = [];
@@ -143,6 +149,18 @@ class AssistantWidgetImporter extends AbstractEntityImporter
             $out[] = $map[$key];
         }
 
-        return array_values(array_unique($out));
+        $out = array_values(array_unique($out));
+
+        if (in_array('location', $out, true)
+            && in_array('interested_entity', $out, true)
+            && ! in_array('class_12_passing_year', $out, true)
+            && ! in_array('class_12_subjects', $out, true)
+        ) {
+            $insertAt = array_search('location', $out, true);
+            $insertAt = $insertAt === false ? count($out) : $insertAt + 1;
+            array_splice($out, $insertAt, 0, ['class_12_passing_year', 'class_12_subjects']);
+        }
+
+        return $out;
     }
 }
